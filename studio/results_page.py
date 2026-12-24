@@ -1,5 +1,6 @@
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from PySide6.QtCore import Qt
@@ -32,9 +33,10 @@ from .figures import (
     save_chart,
     save_four,
     trend_chart,
+    write_image,
 )
 from .flux import workbook
-from .outputs import destination, remember, remember_paths
+from .outputs import remember, remember_paths
 from .plots import Plot
 from .results import METRICS, export_report, scan
 from .widgets import (
@@ -69,20 +71,37 @@ class ResultsPage(QWidget):
     def __init__(self, host, history):
         super().__init__()
         self.host = host
-        self.history = history
+        self.history = history = host.prefs.path("history", history)
         self.source = (
             host.queue
             if (host.queue / "studio.sqlite3").exists() or not history.is_dir()
             else history
         )
+        self.source = host.prefs.path(
+            "result_source",
+            host.results_root if host.results_root.is_dir() else self.source,
+        )
+        if not self.source.is_dir() and self.source != host.queue:
+            self.source = (
+                host.results_root if host.results_root.is_dir() else host.queue
+            )
         self.loaded = False
         self.records = []
         self.visible = []
-        self.dest = destination(host.runtime, "后处理")
-        self.image_dest = self.dest
+        self.custom = host.prefs.get("post")
+        self.dest = Path(self.custom) if self.custom else host.post_root
         self.current_chart = None
         self.beams = host.beams
         self.excel = host.converter.source
+        last = host.prefs.path("optical_excel", self.excel or host.converter.template)
+        if last.is_file() and last != self.excel:
+            try:
+                self.beams = workbook(last)
+                self.excel = last
+            except Exception:
+                self.beams = []
+                self.excel = last
+                self.host.msg.setText(f"上次光斑表无法打开，请检查 {last}")
         self.setAcceptDrops(True)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -94,11 +113,12 @@ class ResultsPage(QWidget):
         self.pick = button("光斑 Excel", self.pick_excel)
         self.pick.setToolTip(str(self.excel))
         self.reset_groups()
-        self.history_btn = button("历史副本", lambda: self.set_source(self.history))
+        self.history_btn = button("原版历史", lambda: self.set_source(self.history))
         self.history_btn.setVisible(history.is_dir())
         row(
             v,
-            button("打开结果目录", self.choose),
+            button("项目结果", lambda: self.set_source(host.results_root)),
+            button("外部目录…", self.choose),
             button("本机任务", self.queue),
             self.history_btn,
             button("刷新", self.reload),
@@ -115,6 +135,7 @@ class ResultsPage(QWidget):
         self.problem = QCheckBox("仅待复核")
         self.problem.toggled.connect(self.filter)
         self.total = label("", "Note")
+        self.total.setMinimumWidth(148)
         row(
             v,
             *self.filters,
@@ -190,10 +211,13 @@ class ResultsPage(QWidget):
         self.dpi.setRange(72, 1200)
         self.dpi.setValue(300)
         self.dpi.setSuffix(" DPI")
-        self.single = button("保存当前图…", self.save_image, True)
+        self.quick = button("保存当前图", self.quick_save, True)
+        self.quick.setToolTip("直接保存当前图为 PNG，保留缩放范围")
+        self.quick.setEnabled(False)
+        self.single = button("另存为…", self.save_image)
         self.single.setEnabled(False)
         self.single.setToolTip("单独保存 PNG、SVG、PDF 或 TIFF，保留当前缩放范围")
-        self.four = button("保存原版四图…", self.save_batch)
+        self.four = button("保存原版四图", self.save_batch)
         self.four.setEnabled(False)
         self.collect = QCheckBox("附原数据")
         self.collect.setToolTip("附上筛选出的路径和同名面数据。保留源目录中的文件。")
@@ -201,19 +225,27 @@ class ResultsPage(QWidget):
         self.bundle.setToolTip("保存报表时附上当前可见的图，并额外生成 ZIP")
         self.save = button("保存报表", self.export)
         self.save.setEnabled(False)
-        self.open = button("打开目录", lambda: reveal(self.last))
-        self.open.setEnabled(False)
+        self.folder_label = path_label()
+        self.open = button("打开目录", lambda: self.host.open_dir(self.dest))
+        self.reset = button("按镜号保存", lambda: self.set_dest(None))
+        row(
+            v,
+            self.folder_label,
+            button("更改位置", self.choose_dest),
+            self.reset,
+            self.open,
+        )
+        self.update_dest()
         row(
             v,
             self.dpi,
+            self.quick,
             self.single,
             self.four,
             None,
             self.collect,
             self.bundle,
             self.save,
-            button("保存位置", self.choose_dest),
-            self.open,
         )
         self.chart.empty("打开历史结果文件夹，或查看已完成的本机任务")
 
@@ -247,6 +279,7 @@ class ResultsPage(QWidget):
         if f:
             try:
                 self.link_excel(workbook(f), Path(f))
+                self.host.prefs.save(optical_excel=Path(f))
                 self.reload()
             except Exception as exc:
                 self.host.msg.setText(str(exc))
@@ -261,6 +294,7 @@ class ResultsPage(QWidget):
 
     def set_source(self, d):
         self.source = d
+        self.host.prefs.save(result_source=d)
         self.scope.blockSignals(True)
         self.scope.setCurrentIndex(0)
         self.scope.blockSignals(False)
@@ -283,17 +317,22 @@ class ResultsPage(QWidget):
         self.loaded = False
         self.populate()
         self.scope_text = self.scope.currentText()
-        desc = (
-            "本机队列"
-            if self.source == self.host.queue
-            else "历史副本"
-            if self.source == self.history
-            else self.source.name
-        )
-        show_path(
-            self.where,
-            desc if self.scope.currentIndex() else desc + "   ·   " + str(self.source),
-        )
+        if self.source.is_relative_to(self.host.results_root):
+            rel = self.source.relative_to(self.host.results_root)
+            if rel.name == "path":
+                rel = rel.parent
+            desc = "项目  /  " + rel.as_posix() if rel.parts else "项目结果"
+        elif self.source.is_relative_to(self.history):
+            desc = (
+                "原版  /  " + self.source.name
+                if self.source != self.history
+                else "原版历史"
+            )
+        elif self.source == self.host.queue:
+            desc = "本机队列"
+        else:
+            desc = str(self.source)
+        show_path(self.where, desc)
         self.where.setToolTip(str(self.source))
         span = 2 * self.scope.currentIndex()
         if span and self.group.currentIndex() <= 0:
@@ -432,13 +471,14 @@ class ResultsPage(QWidget):
                 t.setItem(i, j, item)
         t.setSortingEnabled(True)
         t.blockSignals(False)
+        self.update_dest()
         self.save.setEnabled(bool(self.visible))
         self.total.setText(
-            f"{len(self.visible)} / {len(self.records)} 条   ·   待复核 {sum(bool(r.issue) for r in self.visible)}"
+            f"{len(self.visible)}/{len(self.records)} 条  ·  待复核 {sum(bool(r.issue) for r in self.visible)}"
         )
         n = len(batches(self.visible))
         self.four.setEnabled(bool(n))
-        self.four.setText("保存原版四图…" if n <= 1 else f"批量存图 · {n} 组…")
+        self.four.setText("保存原版四图" if n <= 1 else f"批量存图 · {n} 组")
         self.four.setToolTip(
             f"按当前筛选范围分组，保存 {4 * n} 张 PNG。每组包括高度、斜率和两项去二次结果。"
         )
@@ -497,6 +537,7 @@ class ResultsPage(QWidget):
     def plot(self, *_):
         selected = self.selected()
         self.current_chart = None
+        self.quick.setEnabled(False)
         self.single.setEnabled(False)
         self.preview.setEnabled(False)
         mode = self.view.currentIndex()
@@ -522,7 +563,7 @@ class ResultsPage(QWidget):
                 return
             lengths = len({r.length for r in rows})
             notes.append(
-                f"{ref.mirror}   {ref.temp:g} °C   ·   {lengths} 个长度   ·   {self.scope_text}"
+                f"{ref.mirror}  {ref.temp:g} °C  ·  {lengths} 个长度  ·  {self.scope_text}"
             )
         else:
             plotted = []
@@ -572,17 +613,60 @@ class ResultsPage(QWidget):
                 )
         if self.current_chart:
             self.chart.show_chart(self.current_chart)
+            self.quick.setEnabled(True)
             self.single.setEnabled(True)
             self.preview.setEnabled(True)
         else:
             self.chart.empty("无法绘制，请查看复核说明")
         show_path(self.detail, "    ".join(notes))
 
+    def update_dest(self):
+        mirrors = {r.mirror for r in self.visible if r.mirror}
+        self.dest = Path(self.custom) if self.custom else self.host.post_root
+        if not self.custom and len(mirrors) == 1:
+            self.dest /= next(iter(mirrors))
+        if (
+            not self.custom
+            and self.source.is_relative_to(self.history)
+            and self.host.prefs.get("history")
+        ):
+            self.dest /= "原版"
+        show_path(self.folder_label, "保存到    " + str(self.dest))
+        self.reset.setEnabled(bool(self.custom))
+        self.open.setToolTip(str(self.dest))
+        self.save.setToolTip(f"保存到 {self.dest}")
+
+    def set_dest(self, path):
+        self.custom = str(path) if path else None
+        self.host.prefs.save(post=self.custom)
+        self.update_dest()
+        self.host.msg.setText(f"保存位置已记住    {self.dest}")
+
     def choose_dest(self):
-        d = self.host.folder("选择报表及图片的默认保存位置", self.dest)
+        d = self.host.folder("选择图片和报表的保存位置", self.dest)
         if d:
-            self.dest = self.image_dest = d
-            self.host.msg.setText(f"将保存至 {d}")
+            self.set_dest(d)
+
+    def quick_save(self):
+        chart = self.current_chart
+        if self.host.job or not chart or not self.prepare_folder():
+            return
+        path = self.dest / chart.name
+        replace = path.exists()
+        if replace and not self.confirm_replace([path]):
+            self.host.msg.setText("已取消，原图保留。")
+            return
+        self.host.async_job(
+            partial(
+                save_chart,
+                chart,
+                path,
+                self.dpi.value(),
+                self.chart.limits(),
+                replace=replace,
+            ),
+            self.saved_images,
+        )
 
     def preview_image(self):
         chart = self.current_chart
@@ -622,12 +706,12 @@ class ResultsPage(QWidget):
     def choose_image(self, chart, limits, dpi, preview=None):
         if self.host.job:
             return
-        if not self.prepare_folder():
+        if not self.custom and not self.prepare_folder():
             return
         target, kind = QFileDialog.getSaveFileName(
             preview or self,
             "单独保存当前图",
-            str(self.image_dest / Path(chart.name).stem),
+            str(self.dest / Path(chart.name).stem),
             "PNG (*.png);;SVG (*.svg);;PDF (*.pdf);;TIFF (*.tif *.tiff)",
         )
         if not target:
@@ -640,17 +724,24 @@ class ResultsPage(QWidget):
             path = path.with_suffix(extension)
             if path.exists() and not self.confirm_replace([path]):
                 return
-        self.image_dest = path.parent
+
+        def saved(paths):
+            if path.parent != self.dest:
+                self.set_dest(path.parent)
+            self.saved_images(paths)
+
         if preview:
             preview.accept()
         self.host.async_job(
             partial(save_chart, chart, path, dpi, limits),
-            self.saved_images,
+            saved,
         )
 
     def prepare_folder(self):
         try:
-            self.image_dest.mkdir(parents=True, exist_ok=True)
+            if self.custom and not self.dest.is_dir():
+                raise OSError(f"自选目录不可用 {self.dest}")
+            self.dest.mkdir(parents=True, exist_ok=True)
             return True
         except OSError as exc:
             self.host.msg.setText(f"请更换保存位置。{exc}")
@@ -673,43 +764,44 @@ class ResultsPage(QWidget):
     def save_batch(self):
         if self.host.job or not self.visible or not self.prepare_folder():
             return
-        d = self.host.folder(
-            "保存筛选范围内每组的原版四图，按镜号放入 plots 目录", self.image_dest
+        d = self.dest
+        try:
+            existing = [
+                p for p, _ in four_plan(self.visible, d, direct=True) if p.exists()
+            ]
+        except (ValueError, OSError) as exc:
+            self.host.msg.setText(str(exc))
+            return
+        if existing and not self.confirm_replace(existing):
+            self.host.msg.setText("已取消，原图均保留。")
+            return
+        self.host.async_job(
+            partial(
+                save_four,
+                list(self.visible),
+                d,
+                self.dpi.value(),
+                existing,
+                self.intersections.isChecked(),
+                direct=True,
+            ),
+            self.saved_images,
         )
-        if d:
-            self.image_dest = d
-            try:
-                existing = [p for p, _ in four_plan(self.visible, d) if p.exists()]
-            except (ValueError, OSError) as exc:
-                self.host.msg.setText(str(exc))
-                return
-            if existing and not self.confirm_replace(existing):
-                self.host.msg.setText("已取消，原图均保留。")
-                return
-            self.host.async_job(
-                partial(
-                    save_four,
-                    list(self.visible),
-                    d,
-                    self.dpi.value(),
-                    existing,
-                    self.intersections.isChecked(),
-                ),
-                self.saved_images,
-            )
 
     def saved_images(self, paths):
-        self.last = paths[0].parent if len(paths) <= 4 else self.image_dest
+        self.last = paths[0].parent if len(paths) <= 4 else self.dest
         self.open.setEnabled(True)
         self.open.setToolTip(str(self.last))
         indexed = remember_paths(self.host.runtime, paths)
-        note = "" if indexed else "（部分路径未记入成果中心）"
+        note = "" if indexed else "（部分路径未记入导出记录）"
         self.host.msg.setText(
             f"已单独保存 {len(paths)} 张图{note}    {paths[0] if len(paths) == 1 else self.last}"
         )
 
     def export(self):
         if self.host.job or not self.visible:
+            return
+        if not self.prepare_folder():
             return
         out = self.dest / ("Report_" + stamp())
         pack = self.bundle.isChecked()
@@ -722,25 +814,53 @@ class ResultsPage(QWidget):
             self.collect.isChecked(),
         )
 
+        mirrors = {r.mirror for r in records if r.mirror}
+        book = self.dest / (
+            (next(iter(mirrors)) + "_" if len(mirrors) == 1 else "") + "面形统计.xlsx"
+        )
+        simple = not collect and not pack
+        replace = book.exists()
+        if (
+            simple
+            and replace
+            and QMessageBox.question(
+                self,
+                "替换报表",
+                f"是否替换已有报表？\n{book}",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            self.host.msg.setText("已取消，原报表保留。")
+            return
+
         def fn():
+            if simple:
+                with TemporaryDirectory() as tmp:
+                    folder = export_report(records, Path(tmp) / "report", scope)
+                    write_image(
+                        book, (folder / "面形统计.xlsx").read_bytes(), replace=replace
+                    )
+                return book
             if chart:
                 check_sources(chart.records)
             png = render(chart, dpi, limits=limits) if chart else None
             return export_report(records, out, scope, png, collect, pack)
 
         def done(path):
-            self.last = path
+            self.last = path.parent if simple else path
             self.open.setEnabled(True)
             note = (
                 ""
                 if remember(self.host.runtime, path)
-                else "（自选路径未记入成果中心）"
+                else "（自选路径未记入导出记录）"
             )
             self.open.setToolTip(str(path))
             self.host.msg.setText(
                 f"已保存报表与压缩包{note}    {path}.zip"
                 if pack
-                else f"已保存报表{note}    {path / '面形统计.xlsx'}"
+                else f"已保存报表{note}    {path if simple else path / '面形统计.xlsx'}"
             )
 
         self.save.setEnabled(False)

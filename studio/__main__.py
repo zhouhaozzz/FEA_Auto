@@ -12,10 +12,11 @@ import time
 from pathlib import Path
 
 from .journal import Journal, atomic, exclusive
-from .solver import ROOT, plan
+from .library import project_plan
+from .solver import ROOT
 
 LOCAL = ROOT.parent if (ROOT.parent / "validation_data/Files").is_dir() else ROOT
-DATA = LOCAL / "validation_data/Files" if LOCAL != ROOT else ROOT / "Files"
+DATA = LOCAL / "反射镜项目" if LOCAL != ROOT else ROOT / "Files"
 RUNTIME = LOCAL / "runtime"
 
 
@@ -57,7 +58,8 @@ def dispatch(settings, root, solve, internal=False):
     for k in ["files", "heat_dir"]:
         if cfg.get(k):
             settings[k] = cfg[k] = str(Path(cfg[k]).resolve())
-    cases = plan(**cfg)
+    destination = cfg.pop("result_dir", None)
+    cases = project_plan(root, **cfg)
     if not solve:
         return dict(
             groups=len(cases),
@@ -91,6 +93,18 @@ def dispatch(settings, root, solve, internal=False):
     from .batch import run_cases
 
     states = run_cases(cases, root, workers=workers, retries=retries, timeout=timeout)
+    if destination:
+        try:
+            from .archive import publish
+
+            count, errors = publish(root, destination, {c["key"] for c in cases})
+        except Exception as exc:
+            count, errors = 0, [str(exc)]
+        try:
+            atomic(root / "publication.json", dict(count=count, errors=errors))
+        except OSError as exc:
+            print(f"Cannot save archive status: {exc}", flush=True)
+        print(f"Published {count}, errors {len(errors)}", flush=True)
     print({s: states.count(s) for s in set(states)}, flush=True)
     return 2 if "failed" in states else 3 if "paused" in states else 0
 

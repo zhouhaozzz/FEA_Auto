@@ -82,6 +82,12 @@ def test_mechanical_handoff(tmp_path, monkeypatch, factory_profile):
     from studio.results import scan
 
     assert len(scan(root)) == 9
+    from studio.archive import publish
+
+    project = tmp_path / "project"
+    assert publish(root, project) == (9, [])
+    assert len(scan(project)) == 9
+    assert {p.name for p in project.iterdir()} == {"M1", "M2", "M3"}
     orphan = root / "old/s2/out/Deformation_all"
     orphan.mkdir(parents=True)
     (orphan / "001_M4_50nm_30.0_0.22_path.txt").write_text("bad")

@@ -37,9 +37,7 @@ class OutputPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(12)
-        self.category = combo(
-            ["全部类型", "建模", "功率密度", "求解", "后处理", "载荷核对"]
-        )
+        self.category = combo(["全部类型", "建模", "功率密度", "后处理", "载荷核对"])
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索镜号、波长、日期或路径")
         self.search.setClearButtonEnabled(True)
@@ -63,8 +61,7 @@ class OutputPage(QWidget):
         v.addWidget(self.info)
         self.batch = button("查看批次与日志", self.open_batch)
         self.check = button("检查临时文件", self.preview)
-        self.analyze = button("分析本机结果", host.show_results)
-        row(v, self.batch, self.check, None, self.analyze)
+        row(v, self.batch, self.check, None)
         self.category.currentIndexChanged.connect(self.filter_items)
         self.search.textChanged.connect(self.filter_items)
         self.table.itemSelectionChanged.connect(self.select)
@@ -77,7 +74,7 @@ class OutputPage(QWidget):
             return
         self.count.setText("正在查找成果…")
         self.refresh.setEnabled(False)
-        self.reader = self.job_type(partial(catalog, self.host.runtime))
+        self.reader = self.job_type(partial(catalog, self.host.runtime, False))
         self.reader.signals.result.connect(self.loaded)
         QThreadPool.globalInstance().start(self.reader)
 
@@ -131,18 +128,19 @@ class OutputPage(QWidget):
         self.copy.setEnabled(bool(item))
         self.batch.setVisible(bool(item and item.batch))
         self.check.setVisible(bool(item and item.batch))
-        self.analyze.setVisible(bool(item and item.category == "求解"))
         if not self.items:
-            message = "还没有成果。完成建模、求解或导出后，回到这里查看。"
+            message = "还没有导出或维护记录。求解结果请到“按镜号查看”中打开。"
         elif not item:
             message = "没有匹配的成果，试试切换到全部类型或清空搜索。"
         elif item.batch:
             message = "新建模型校验后自动清理临时副本。旧批次可先检查再清理，保留模型、日志、断点和失败现场。"
-        elif item.category == "求解":
-            message = "按队列完成记录列出。分析本机结果时会重新校验断点。请保留原位置以便续算。"
         elif item.category == "后处理":
             if item.path.is_file():
-                message = "已单独保存图片。可复制完整文件路径，或双击打开所在目录。"
+                message = (
+                    "已保存表格。"
+                    if item.path.suffix == ".xlsx"
+                    else "已单独保存图片。可复制完整文件路径，或双击打开所在目录。"
+                )
             else:
                 message = "打开目录可查看面形统计表。"
                 if "ZIP" in item.detail:

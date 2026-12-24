@@ -7,6 +7,9 @@ __pycache__/
 Files/Heatload/
 Files/HeatFlux collect/
 Files/Model/
+Files/结果/
+Files/后处理/
+反射镜项目/
 out/
 runtime/
 validation_data/

@@ -30,9 +30,9 @@ from .flux import (
     workbook,
     write_grid,
 )
-from .outputs import destination, remember
+from .library import convert_into
+from .outputs import remember, remember_paths
 from .plots import Plot
-from .solver import LOAD
 from .widgets import (
     button,
     combo,
@@ -67,7 +67,7 @@ class Converter(QWidget):
         self.host = host
         self.template = template
         self.standalone = standalone
-        self.dest = destination(host.runtime, "功率密度")
+        self.dest = host.prefs.path("conversion", host.files / "Heatload")
         self.out = None
         self.source = None
         self.mapfile = None
@@ -201,8 +201,9 @@ class Converter(QWidget):
         self.layout_choice.currentIndexChanged.connect(self.preview)
         self.where = path_label()
         self.change = button("更改目录", self.choose_dest)
+        self.reset = button("用热载库", lambda: self.set_dest(host.files / "Heatload"))
         self.inspect = button("核对已有载荷", self.check)
-        row(v, self.layout_choice, self.where, self.change, self.inspect)
+        row(v, self.layout_choice, self.where, self.change, self.reset, self.inspect)
         self.openout = button("打开输出", lambda: reveal(self.out))
         self.send = button("用于求解", self.use)
         self.send.setVisible(not standalone)
@@ -212,7 +213,10 @@ class Converter(QWidget):
         self.hint = path_label()
         row(v, self.hint, self.openout, self.send, self.go)
         show_path(self.where, "保存到  " + str(self.dest))
-        self.set_excel(template, example=True)
+        last = host.prefs.path("workbook", template)
+        if not last.is_file():
+            last = template
+        self.set_excel(last, example=last == template)
         self.switch(0)
 
     def dragEnterEvent(self, event):
@@ -246,7 +250,7 @@ class Converter(QWidget):
     def switch(self, i):
         self.pages.setCurrentIndex(i)
         if hasattr(self, "split"):
-            self.split.setSizes(([224, 312] if i == 0 else [164, 372]))
+            self.split.setSizes([224, 312] if i == 0 else [164, 372])
         self.inspect.setVisible(i == 0)
         self.span.setVisible(i != 2)
         self.range_label.setVisible(i != 2)
@@ -274,6 +278,8 @@ class Converter(QWidget):
             self.preview()
             return
         self.source = path
+        if not example:
+            self.host.prefs.save(workbook=path, optical_excel=None)
         self.host.beams = self.beams
         if hasattr(self.host, "results"):
             self.host.results.link_excel(self.beams, path)
@@ -422,17 +428,24 @@ class Converter(QWidget):
             self.invalid(str(exc))
 
     def choose_dest(self):
-        d = self.host.folder("选择保存位置，每次转换会新建独立子目录", self.dest)
+        d = self.host.folder("选择转换输出目录，下次自动使用", self.dest)
         if d:
-            self.dest = d
-            show_path(self.where, "保存到  " + str(d))
+            self.set_dest(d)
+
+    def set_dest(self, d):
+        self.dest = d
+        self.host.prefs.save(conversion=d)
+        show_path(self.where, "保存到  " + str(d))
+        self.send.setEnabled(False)
 
     def check(self):
         if not self.beams:
             return
-        d = self.host.folder("选择已有的热载荷目录", self.host.heatdir)
+        d = self.dest
+        if not any(d.glob("*.txt")):
+            d = self.host.folder("选择已有的热载荷目录", self.host.heatdir)
         if d:
-            f = destination(self.host.runtime, "载荷核对") / f"audit_{stamp()}.csv"
+            f = self.host.files / "Heatload" / "核对记录" / f"audit_{stamp()}.csv"
             run = partial(audit, self.beams, d, f, 2 * (1 + self.span.currentIndex()))
 
             def fn():
@@ -440,6 +453,7 @@ class Converter(QWidget):
                 return run()
 
             def done(rows):
+                remember(self.host.runtime, f)
                 self.host.msg.setText(
                     f"一致 {sum(r[-1] == 'match' for r in rows)}    不一致 {sum(r[-1] == 'mismatch' for r in rows)}    无对应模板 {sum(r[-1] == 'no reference' for r in rows)}    {f}"
                 )
@@ -457,38 +471,44 @@ class Converter(QWidget):
         except ValueError as exc:
             self.invalid(str(exc))
             return
-        d = self.dest / f"Heatload_{stamp()}"
+        if self.dest != self.host.files / "Heatload" and not self.dest.is_dir():
+            self.host.msg.setText(
+                f"自选目录不可用，请更改目录或使用热载库。{self.dest}"
+            )
+            return
         idx = self.layout_choice.currentIndex()
-        fn = (
-            partial(
-                export,
-                selected,
-                d,
-                2 * (self.span.currentIndex() + 1),
-                idx == 1,
-                idx == 2,
-            )
-            if selected
-            else partial(
-                convert_map, self.mapdata, self.mapname.text().strip(), d, idx == 2
-            )
-        )
+        span = 2 * (self.span.currentIndex() + 1)
+        name = self.mapname.text().strip()
+        grid = self.mapdata
+
+        def write(folder):
+            if selected:
+                return export(selected, folder, span, idx == 1, idx == 2)
+            return convert_map(grid, name, folder, idx == 2)
+
+        fn = partial(convert_into, self.dest, write, idx)
         self.setEnabled(False)
 
-        def done(rows):
+        def done(result):
+            rows, d, ready = result
+            self.names = [r[0] for r in rows]
             self.out = d
             self.openout.setEnabled(True)
-            self.send.setEnabled(idx == 0 and all(LOAD.match(r[0]) for r in rows))
+            self.send.setEnabled(ready)
             self.send.setToolTip(
                 "切换到求解页，尚不启动 ANSYS"
                 if self.send.isEnabled()
                 else "请使用 ANSYS 三列 TXT，文件名示例 001_50nm_M1 SASE_100k"
             )
             show_path(self.hint, f"已转换 {len(rows)} 份分布和 {len(rows)} 张图")
-            note = "" if remember(self.host.runtime, d) else "（自选路径未记入成果中心）"
+            note = (
+                ""
+                if remember_paths(self.host.runtime, [d / r[0] for r in rows])
+                else "（路径未记入导出记录）"
+            )
             self.host.msg.setText(f"已保存{note}    {d}")
 
         self.host.async_job(fn, done, lambda: self.setEnabled(True))
 
     def use(self):
-        self.host.set_heat(self.out)
+        self.host.set_heat(self.out, self.names)

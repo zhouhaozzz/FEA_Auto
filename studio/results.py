@@ -19,7 +19,8 @@ from .journal import fingerprint, sha
 from .optics import profile
 
 NAME = re.compile(
-    r"^\d+_(M\d+)_(\d+(?:\.\d+)?)nm_(-?\d+(?:\.\d+)?)_(\d+(?:\.\d+)?)_path\.txt$", re.I
+    r"^\d+_(M\d+)_(\d+(?:\.\d+)?)nm_(-?\d+(?:\.\d+)?)_(\d+(?:\.\d+)?)_path\.txt$",
+    re.IGNORECASE,
 )
 METRICS = {
     "height_nm": "高度 σ / nm",
@@ -78,7 +79,7 @@ class Record:
         return x, y, residual
 
 
-def checkpoint(root, row, parent):
+def checkpoint(root, row, parent, *, with_digests=False):
     manifest = (root / row["manifest"]).resolve()
     if not manifest.is_relative_to(root) or sha(manifest) != row["digest"]:
         raise ValueError("清单校验失败")
@@ -90,7 +91,7 @@ def checkpoint(root, row, parent):
         file = (manifest.parent / name).resolve()
         if not file.is_relative_to(manifest.parent) or sha(file) != digest:
             raise ValueError(f"{file.name} 校验失败")
-        files.append(file)
+        files.append((file, digest) if with_digests else file)
     return files
 
 
@@ -167,6 +168,21 @@ def sources(root):
         if "report_index.json" in files:
             dirs.clear()
             continue
+        index = base.parent / "工况.json"
+        archive = None
+        if base.name == "path" and index.is_file():
+            try:
+                archive = json.loads(index.read_text(encoding="utf8"))
+                if archive["format"] != "studio-1":
+                    raise ValueError("无法识别工况版本")
+                family = fingerprint([archive["series"], base.parent.name])
+                for missing in sorted(set(archive["records"]) - set(files)):
+                    yield Record(
+                        base / missing, issue="路径文件缺失，请在项目文件中补齐结果"
+                    )
+            except (KeyError, ValueError, TypeError, OSError) as exc:
+                yield Record(base, issue=f"工况索引不可读 {exc}")
+                continue
         for name in sorted(files):
             if name.lower().endswith("_path.txt"):
                 # The legacy solver writes a reduced two-column copy alongside the full path.
@@ -175,6 +191,22 @@ def sources(root):
                     and base.name.casefold() == "deformation"
                     and (base.parent / "Deformation_all" / name).is_file()
                 ):
+                    continue
+                if archive is not None:
+                    try:
+                        entry = archive["records"][name]
+                        wave = name.split("_")[2]
+                        yield Record(
+                            base / name,
+                            group=archive["series"]["group"],
+                            configuration=family,
+                            family=family + archive["waves"][wave],
+                            digest=entry["hash"],
+                        )
+                    except (KeyError, IndexError, TypeError):
+                        yield Record(
+                            base / name, issue="未登记的路径文件，请补齐结果或检查来源"
+                        )
                     continue
                 group = base.relative_to(root).as_posix()
                 yield Record(base / name, group="" if group == "." else group)
@@ -216,6 +248,8 @@ def scan(root, span=0, beams=(), group="", length=None):
                 continue
             r.foot = span * matches[0].sx
         try:
+            if r.digest and sha(r.file) != r.digest:
+                raise ValueError("路径文件与归档不符，请检查文件或从断点补齐")
             r.digest = sha(r.file)
             r.metrics = profile(r.file, r.foot, length)[0]
             r.mirror_mm = r.metrics["mirror_mm"]

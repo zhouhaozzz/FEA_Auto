@@ -42,7 +42,6 @@ from .widgets import (
     grid,
     label,
     path_label,
-    reveal,
     row,
     show_path,
 )
@@ -210,7 +209,9 @@ class ModelPage(QWidget):
         split.setSizes([430, 570])
         v.addWidget(split, 1)
         self.note = path_label()
-        self.open = button("模型目录", lambda: reveal(self.finished / "Model"))
+        self.open = button(
+            "打开模型库", lambda: self.host.open_dir(self.host.files / "Model")
+        )
         self.use = button("转到求解", self.apply)
         row(v, self.note, self.open, self.use)
         self.type.currentTextChanged.connect(self.switch)
@@ -392,7 +393,6 @@ class ModelPage(QWidget):
                 self.host.msg.setText(f"队列未保存   {exc}")
         self.finished = None
         self.use.setEnabled(False)
-        self.open.setEnabled(False)
         self.start_btn.setEnabled(bool(self.queue))
         self.count.setText(f"建模队列    {len(self.queue)}")
         show_path(self.note, "修改左侧参数后加入队列，同名模型自动去重。")
@@ -465,7 +465,7 @@ class ModelPage(QWidget):
             )
             return
         if not copy_only:
-            message = f"共 {len(self.queue)} 个模型，已有文件将复制使用。"
+            message = f"共 {len(self.queue)} 个模型，已有模型直接复用，新建模型自动放入模型库。"
             if isolated:
                 message += (
                     "\n新模型将用独立的后台 SpaceClaim 逐件生成，优先级低于正常。"
@@ -500,6 +500,7 @@ class ModelPage(QWidget):
             self.progress.emit,
             isolated=isolated,
             allow_launch=not copy_only,
+            publish=True,
         )
         self.host.async_job(fn, self.done, lambda: self.lock(False))
         if isolated and not copy_only:
@@ -514,18 +515,23 @@ class ModelPage(QWidget):
         retained = sum(s.startswith("新建 ") for s in statuses)
         summary = f"队列 {len(statuses)} 件    ·    未完成 {len(incomplete)} 件"
         if retained:
-            summary += f"    ·    {retained} 件临时目录已保留，可在成果中心检查"
+            summary += f"    ·    {retained} 件临时目录已保留，可在项目文件检查"
         elif "新建" in statuses:
             summary += f"    ·    已清理 {statuses.count('新建')} 件成功任务的临时目录"
         else:
             summary += "    ·    再次启动将校验并复用已完成模型"
         self.use.setEnabled(not incomplete)
+        self.host.refresh_library()
         show_path(self.note, summary)
-        self.host.msg.setText(incomplete[0] if incomplete else str(self.finished / "Model"))
+        self.host.msg.setText(
+            incomplete[0] if incomplete else str(self.finished / "Model")
+        )
 
     def apply(self):
-        self.host.files = self.finished
-        self.host.set_heat(self.host.heatdir)
+        self.host.match.setChecked(False)
+        self.host.select_models(list(self.queue))
+        self.host.remember_plan()
+        self.host.nav.setCurrentRow(2)
         self.host.msg.setText(
             f"已切换至本批 {len(self.queue)} 个模型，当前载荷保持不变。"
         )

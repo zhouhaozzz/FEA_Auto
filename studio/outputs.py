@@ -104,6 +104,11 @@ def _export(path):
             else path.name
         )
         return Output("载荷核对", title, "CSV", path, path.stat().st_mtime)
+    if path.is_file() and path.suffix.lower() in (".txt", ".csv", ".xlsx"):
+        kind = "后处理" if path.suffix.lower() == ".xlsx" else "功率密度"
+        return Output(
+            kind, path.name, path.suffix[1:].upper(), path, path.stat().st_mtime
+        )
     if not path.is_dir():
         return
     if re.fullmatch(r"Report_\d{8}_\d{6}_\d{6}", path.name):
@@ -141,7 +146,7 @@ def _export(path):
             )
 
 
-def catalog(runtime):
+def catalog(runtime, include_stages=True):
     runtime = Path(runtime).resolve()
     warnings = []
     items = []
@@ -187,6 +192,9 @@ def catalog(runtime):
         except (OSError, ValueError, TypeError, KeyError, csv.Error):
             warnings.append("部分导出记录暂不可读。")
 
+    if not include_stages:
+        items.sort(key=lambda item: (item.modified, str(item.path)), reverse=True)
+        return items, " ".join(dict.fromkeys(warnings))
     queue = runtime / "queue"
     stages = {
         "thermal": ("温度场", "out/Thermal"),

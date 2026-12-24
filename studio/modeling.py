@@ -292,6 +292,7 @@ def build(
     *,
     isolated=False,
     allow_launch=True,
+    publish=False,
 ):
     from .__main__ import busy
 
@@ -307,6 +308,11 @@ def build(
     )
     if not copy_only and not allow_launch:
         raise RuntimeError("已有模型已变化，本次仅允许复制，请重新检查队列")
+    if publish and copy_only:
+        for d in designs:
+            if tick:
+                tick(d.name, "已有")
+        return old, ["已有"] * len(designs)
     if isolated:
         workers = 1
     elif not copy_only and (guard or busy)():
@@ -456,7 +462,7 @@ def build(
             meta["attempt"] = task.name
         atomic(receipt, meta)
         if status == "新建" and not retire_cad(batch, task):
-            return "新建 临时目录已保留，稍后可在成果中心检查"
+            return "新建 临时目录已保留，稍后可在项目文件检查"
         return status
 
     with exclusive(root):
@@ -474,7 +480,18 @@ def build(
         def task(d):
             nonlocal paused
             try:
-                status = process(d)
+                if (
+                    publish
+                    and d.name in inputs
+                    and (old / "Model" / d.name).stat().st_size
+                ):
+                    status = "已有"
+                else:
+                    status = process(d)
+                    if publish and not status.startswith("暂停"):
+                        from .library import put
+
+                        put(models / d.name, old / "Model" / d.name)
             except (ValueError, RuntimeError, OSError) as e:
                 status = "失败 " + str(e)
                 if isolated:
@@ -485,4 +502,4 @@ def build(
 
         with ThreadPoolExecutor(max_workers=workers) as executor:
             results = list(executor.map(task, designs))
-    return files, results
+    return (old if publish else files), results

@@ -134,10 +134,29 @@ def reveal(folder):
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
+class PathLabel(QLabel):
+    def setText(self, text):
+        self.full_text = text
+        self.fit()
+
+    def fit(self):
+        super().setText(
+            self.fontMetrics().elidedText(
+                getattr(self, "full_text", ""), Qt.ElideMiddle, max(0, self.width() - 3)
+            )
+        )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
 def path_label():
     from PySide6.QtWidgets import QSizePolicy
 
-    w = label("", "Note")
+    w = PathLabel()
+    w.setObjectName("Note")
+    w.setTextFormat(Qt.PlainText)
     w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
     w.setMinimumWidth(32)
     w.setTextInteractionFlags(Qt.TextSelectableByMouse)

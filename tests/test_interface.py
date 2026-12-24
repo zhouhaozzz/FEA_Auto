@@ -31,11 +31,18 @@ def test_app(tmp_path, monkeypatch):
     c = w.converter
     c.go.click()
     wait(app, w)
-    assert len(list(c.out.glob("*.txt"))) == 3 and w.heatdir != c.out
-    assert c.out.parent == w.runtime / "成果/功率密度"
+    assert len(list(c.out.glob("*.txt"))) == 3 and w.heatdir == c.out
+    assert c.out == w.files / "Heatload"
+    assert len(list((c.out / "预览图").glob("*.png"))) == 3
+    c.go.click()
+    wait(app, w)
+    assert len(list(c.out.glob("*.txt"))) == 3 and not list(c.out.glob("Heatload_*"))
     w.nav.setCurrentRow(5)
     wait(app, w)
-    assert w.outputs.selected().path == c.out
+    assert w.project.table.rowCount() == 1
+    w.project.tabs.button(1).click()
+    wait(app, w)
+    assert w.outputs.selected().path.parent == c.out
     w.nav.setCurrentRow(0)
     c.send.click()
     assert w.stack.currentIndex() == 2 and w.heatdir == c.out
@@ -43,7 +50,7 @@ def test_app(tmp_path, monkeypatch):
     monkeypatch.setattr(w, "folder", lambda *_: initial)
     c.inspect.click()
     wait(app, w)
-    assert c.out == w.runtime / "成果/载荷核对"
+    assert c.out == w.files / "Heatload/核对记录"
     w.nav.setCurrentRow(5)
     wait(app, w)
     w.outputs.category.setCurrentText("载荷核对")
@@ -57,7 +64,8 @@ def test_app(tmp_path, monkeypatch):
     c.mode.button(2).click()
     c.load_map(next(w.heatdir.glob("*.txt")))
     c.swap.click()
-    c.dest = tmp_path / "自选导出"
+    (tmp_path / "自选导出").mkdir()
+    c.set_dest(tmp_path / "自选导出")
     c.go.click()
     wait(app, w)
     assert len(list(c.out.glob("*.txt"))) == 1
@@ -84,7 +92,7 @@ def test_app(tmp_path, monkeypatch):
     calls = []
 
     def simulate(
-        designs, root, existing, workers, stop, tick, *, isolated, allow_launch
+        designs, root, existing, workers, stop, tick, *, isolated, allow_launch, publish
     ):
         assert allow_launch
         calls.append((len(designs), workers, isolated))
@@ -105,7 +113,12 @@ def test_app(tmp_path, monkeypatch):
     assert len(w.models.queue) == 3
     w.nav.setCurrentRow(5)
     wait(app, w)
-    assert len(w.outputs.items) == 3 and c.out in {x.path for x in w.outputs.items}
+    w.project.tabs.button(1).click()
+    wait(app, w)
+    assert len(w.outputs.items) == 5 and c.out in {
+        x.path.parent for x in w.outputs.items
+    }
+    assert w.converter.dest == c.dest and len(w.heat_names) == 3
     w.close()
     w = ui.Window(True)
     w.show()
@@ -127,9 +140,10 @@ def wait(app, w):
 
 
 def test_results_ui(tmp_path, monkeypatch):
-    from openpyxl import load_workbook
-    import numpy as np
     from zipfile import ZipFile
+
+    import numpy as np
+    from openpyxl import load_workbook
 
     monkeypatch.setattr(ui, "LOCAL", tmp_path)
     monkeypatch.setattr(ui, "RUNTIME", tmp_path / "run")
@@ -169,6 +183,8 @@ def test_results_ui(tmp_path, monkeypatch):
     assert "OFHC Length / mm" in svg.read_text(encoding="utf8")
     w.nav.setCurrentRow(5)
     wait(app, w)
+    w.project.tabs.button(1).click()
+    wait(app, w)
     assert w.outputs.selected().path == svg and "图片" in w.outputs.info.text()
     w.nav.setCurrentRow(4)
     from PySide6.QtWidgets import QDialog, QPushButton
@@ -198,16 +214,19 @@ def test_results_ui(tmp_path, monkeypatch):
     r.filters[1].setCurrentIndex(1)
     assert len(r.visible) == 4 and len(r.chart.series) == 1
     monkeypatch.setattr(w, "folder", lambda *_: tmp_path / "四图")
+    (tmp_path / "四图").mkdir()
+    r.choose_dest()
+    monkeypatch.setattr(w, "folder", lambda *_: pytest.fail("重复选择保存位置"))
     r.four.click()
     wait(app, w)
-    assert r.last == tmp_path / "四图/M1/plots"
+    assert r.last == tmp_path / "四图"
     assert len(list(r.last.glob("*.png"))) == 4
     monkeypatch.setattr(ui.QMessageBox, "question", lambda *_: ui.QMessageBox.No)
     r.four.click()
     assert "取消" in w.msg.text() and not w.job
     r.save.click()
     wait(app, w)
-    assert (r.last / "面形统计.xlsx").exists()
+    assert (r.last / "M1_面形统计.xlsx").exists()
     assert not (r.last / "当前视图.png").exists()
     assert not (r.last / "raw").exists()
     assert not list(tmp_path.rglob("*.zip"))
@@ -219,7 +238,7 @@ def test_results_ui(tmp_path, monkeypatch):
     assert len(list(r.last.rglob("*_path.txt"))) == 4
     with ZipFile(r.last.with_suffix(".zip")) as pack:
         assert "当前视图.png" in pack.namelist()
-    assert r.last.parent == w.runtime / "成果/后处理"
+    assert r.last.parent == tmp_path / "四图"
     w.nav.setCurrentRow(5)
     wait(app, w)
     assert w.outputs.items[0].path == r.last and "ZIP" in w.outputs.items[0].detail
@@ -233,6 +252,65 @@ def test_results_ui(tmp_path, monkeypatch):
     r.problem.click()
     assert not r.visible and not r.save.isEnabled()
     assert not r.single.isEnabled() and not r.four.isEnabled()
+    w.close()
+    w = ui.Window()
+    assert w.results.dest == tmp_path / "四图"
+    w.nav.setCurrentRow(4)
+    wait(app, w)
+    w.results.trend_metric.setCurrentIndex(4)
+    w.results.quick.click()
+    wait(app, w)
+    assert (w.results.dest / "M1_pv.png").is_file()
+    w.close()
+
+
+def test_project_mirrors_and_restart(tmp_path, monkeypatch):
+    from examples.create_results import generate
+    from studio.library import Preferences
+    from studio.modeling import defaults, expand
+
+    monkeypatch.setattr(ui, "LOCAL", tmp_path)
+    monkeypatch.setattr(ui, "RUNTIME", tmp_path / "run")
+    monkeypatch.setattr(ui, "DATA", tmp_path / "files")
+    for mirror in ("M1", "M2"):
+        d = expand("IN 1", mirror, defaults("IN 1"))[0]
+        model = ui.DATA / "Model" / d.name
+        model.parent.mkdir(exist_ok=True, parents=True)
+        model.write_bytes(b"cad")
+    generate(tmp_path / "old/M1 SASE/10k")
+    generate(ui.DATA / "结果/M1/path")
+    ui.RUNTIME.mkdir()
+    Preferences(ui.RUNTIME).save(history=tmp_path / "old")
+    app = ui.QApplication.instance() or ui.QApplication([])
+    w = ui.Window()
+    w.show()
+    p = w.project
+    assert w.nav.currentRow() == 5 and p.table.rowCount() == 2
+    assert p.table.item(0, 5).text() == p.table.item(0, 7).text() == "42"
+    p.legacy.click()
+    wait(app, w)
+    assert len(w.results.records) == 42 and w.results.dest == ui.DATA / "后处理/M1/原版"
+    w.nav.setCurrentRow(5)
+    p.analysis.click()
+    wait(app, w)
+    assert len(w.results.records) == 42 and w.results.dest == ui.DATA / "后处理/M1"
+    w.nav.setCurrentRow(5)
+    p.table.selectRow(1)
+    p.solve.click()
+    assert w.mirror.currentText() == "M2" and len(w.listed) == 1
+    loads = ui.DATA / "Heatload"
+    loads.mkdir()
+    names = ["001_10nm_M1 DEMO_10k.txt", "002_20nm_M1 DEMO_10k.txt"]
+    for name in names:
+        (loads / name).write_bytes(b"heat")
+    w.set_heat(loads, names[:1])
+    assert w.mirror.currentText() == "M1" and w.totals[1].text() == "1"
+    w.close()
+    w = ui.Window()
+    assert w.settings()["mirror"] == "M1" and w.heat_names == names[:1]
+    w.nav.setCurrentRow(4)
+    wait(app, w)
+    assert w.results.source == ui.DATA / "结果/M1/path"
     w.close()
 
 

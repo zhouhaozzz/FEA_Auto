@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import psutil
 from PySide6.QtCore import (
+    QItemSelectionModel,
     QObject,
     QRunnable,
     QThreadPool,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QListWidget,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QSpinBox,
@@ -41,7 +44,8 @@ from PySide6.QtWidgets import (
 from .__main__ import DATA, LOCAL, ROOT, RUNTIME, busy
 from .converter import Converter
 from .journal import Journal, atomic
-from .solver import DEFAULTS, LOAD, kind, plan
+from .library import Preferences, import_inputs, project_plan
+from .solver import DEFAULTS, LOAD, kind
 from .widgets import (
     STYLE,
     button,
@@ -120,7 +124,12 @@ class Window(QMainWindow):
         self.runtime = RUNTIME
         self.runtime.mkdir(exist_ok=True, parents=True)
         self.queue = self.runtime / "queue"
-        self.heatdir = self.files / "Heatload"
+        self.prefs = Preferences(self.runtime)
+        self.results_root = self.files / "结果"
+        self.post_root = self.files / "后处理"
+        self.heatdir = self.prefs.path("heatdir", self.files / "Heatload")
+        self.heat_names = self.prefs.get("heat_names")
+        self.saved_plan = self.prefs.get("solve", {})
         self.job = None
         self.q = None
         center = QWidget()
@@ -145,13 +154,13 @@ class Window(QMainWindow):
                 "03    项目与求解",
                 "04    任务监控",
                 "05    数据后处理",
-                "06    成果中心",
+                "06    项目文件",
             ]
         )
         sidebar.addWidget(nav, 1)
         self.load = label("", "Note")
         sidebar.addWidget(self.load)
-        sidebar.addWidget(button("打开默认导出目录", self.open_exports))
+        sidebar.addWidget(button("打开项目目录", self.open_exports))
         outer.addWidget(side)
         right = QVBoxLayout()
         right.setSpacing(13)
@@ -186,14 +195,17 @@ class Window(QMainWindow):
         self.results = ResultsPage(self, LOCAL / "validation_data/results")
         self.page("RESULTS    /    OPTICS", "数据后处理").addWidget(self.results, 1)
         self.outputs = OutputPage(self, Job)
-        self.page("LIBRARY    /    OUTPUTS", "成果中心").addWidget(self.outputs, 1)
+        from .project_page import ProjectPage
+
+        self.project = ProjectPage(self, self.outputs)
+        self.page("PROJECT    /    FILES", "项目文件").addWidget(self.project, 1)
         nav.currentRowChanged.connect(self.navigate)
-        nav.setCurrentRow(0)
+        nav.setCurrentRow(5)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(2000)
         self.refresh()
-        self.overview()
+        self.restore_plan()
         if busy():
             self.msg.setText(
                 "检测到 ANSYS 会话。可在参数化建模页勾选“隔离建模”。新求解需等原任务结束。"
@@ -209,32 +221,49 @@ class Window(QMainWindow):
                     "双击模型回到建模页编辑尺寸。求解前请先检查计划。",
                     "此处只显示新版队列，原有计算不会被接管。",
                     "选中一行查看对应工况的铜管趋势。可单独存图，或按筛选结果保存原版四图。",
-                    "双击打开所在目录。建模过程中可点击刷新，查看已经生成的模型。",
+                    "双击镜号打开结果。模型和热载荷集中保存，求解完成后按镜号整理。",
                 ][i]
             )
         if i == 4 and not self.results.loaded:
             self.results.reload()
         if i == 3:
             self.refresh()
+        if i == 2:
+            self.refresh_library()
         if i == 5:
-            self.outputs.reload()
+            self.project.reload()
 
-    def open_exports(self):
-        folder = self.runtime / "成果"
+    def open_dir(self, folder):
         try:
-            folder.mkdir(exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)
             reveal(folder)
         except OSError as exc:
             self.msg.setText(str(exc))
 
-    def set_heat(self, path):
+    def open_exports(self):
+        self.open_dir(self.files)
+
+    def set_heat(self, path, names=None):
         self.heatdir = path
-        self.selector()
-        self.only_selection.setChecked(False)
+        self.heat_names = names
+        self.prefs.save(heatdir=path, heat_names=names)
+        chosen = self.settings()
+        mirrors = {m[3] for name in names or [] if (m := LOAD.match(name))}
         self.match.setChecked(True)
-        self.overview()
+        if mirrors and chosen["mirror"] not in mirrors:
+            self.select_models(None, next(iter(mirrors)) if len(mirrors) == 1 else None)
+        else:
+            self.select_models(
+                chosen["models"] if self.only_selection.isChecked() else None,
+                chosen["mirror"],
+            )
         self.nav.setCurrentRow(2)
-        self.msg.setText("已选择新载荷，请检查匹配工况。尚未启动求解。")
+        self.remember_plan()
+        self.msg.setText(
+            f"载荷范围为 {len(names)} 份指定文件，请检查匹配工况。"
+            if names
+            else "按镜号匹配目录内全部热载荷。"
+        )
 
     def closeEvent(self, event):
         if self.job or (not self.standalone and self.outputs.reader):
@@ -274,7 +303,7 @@ class Window(QMainWindow):
         self.msg.setText("处理完成")
         self.done(value)
         if not self.standalone and self.nav.currentRow() == 5 and not self.job:
-            self.outputs.reload()
+            self.project.reload()
         if (
             not self.standalone
             and self.nav.currentRow() == 4
@@ -307,18 +336,29 @@ class Window(QMainWindow):
         v.addWidget(self.where)
         self.mirror = combo([])
         self.mirror.currentIndexChanged.connect(self.overview)
+        self.mirror.activated.connect(lambda *_: self.only_selection.setChecked(False))
         self.match = QCheckBox("只列有载荷的模型")
         self.match.toggled.connect(self.overview)
         self.advanced = {
             k: DEFAULTS[k] for k in ("face_mm", "body_mm", "cu_mm", "inga_mm")
         }
         self.controls = {"timeout": 3600, "retries": 2}
+        self.heat_btn = button("热载荷", lambda: None)
+        heat_menu = QMenu(self.heat_btn)
+        heat_menu.addAction(
+            "使用项目热载库全部载荷", lambda: self.set_heat(self.files / "Heatload")
+        )
+        heat_menu.addAction("指定载荷文件…", self.choose_loads)
+        heat_menu.addAction("使用外部载荷目录…", self.choose_heat)
+        heat_menu.addAction("打开当前载荷目录", lambda: reveal(self.heatdir))
+        self.heat_btn.setMenu(heat_menu)
         row(
             v,
             self.mirror,
             self.match,
-            button("选择 Files 目录", self.choose_files),
-            button("切换热载荷目录", self.choose_heat),
+            button("导入到项目", self.choose_files),
+            self.heat_btn,
+            button("刷新", self.refresh_library),
             None,
             button("检查计划", self.preview),
         )
@@ -414,23 +454,97 @@ class Window(QMainWindow):
 
     def choose_files(self):
         folder = self.folder(
-            "选择含 Model、Heatload、Material 的 Files 目录", self.files
+            "将 Files、Model 或 Heatload 目录中的文件复制到项目", self.files
         )
-        if folder:
-            self.files = folder
-            self.heatdir = folder / "Heatload"
-            self.selector()
-            self.overview()
+        if folder and not self.job:
+
+            def done(count):
+                self.refresh_library()
+                self.models.rebuild(save=False)
+                self.msg.setText(f"已导入 {count} 个文件。已有相同文件自动跳过。")
+
+            self.async_job(lambda: import_inputs(folder, self.files), done)
+
+    def choose_loads(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "选择求解用的热载荷", str(self.heatdir), "热载荷 (*.txt)"
+        )
+        if paths:
+            self.set_heat(Path(paths[0]).parent, [Path(p).name for p in paths])
 
     def choose_heat(self):
         folder = self.folder("选择热载荷目录", self.heatdir)
         if folder:
-            self.heatdir = folder
-            self.overview()
+            self.set_heat(folder)
+
+    def select_models(self, names, mirror=None):
+        if names is not None:
+            prefixes = {n.split("_")[0] for n in names}
+            if len(prefixes) == 1:
+                mirror = next(iter(prefixes))
+        self.selector()
+        index = self.mirror.findText(mirror or "")
+        if mirror and index < 0:
+            self.mirror.addItem(mirror)
+            index = self.mirror.findText(mirror)
+        self.mirror.setCurrentIndex(max(0, index))
+        self.overview()
+        self.only_selection.setChecked(names is not None)
+        if names is not None:
+            selected = set(names)
+            selection = self.catalog.selectionModel()
+            for i, p in enumerate(self.listed):
+                if p.name in selected:
+                    selection.select(
+                        self.catalog.model().index(i, 0),
+                        QItemSelectionModel.Select | QItemSelectionModel.Rows,
+                    )
+            if len(selection.selectedRows()) != len(selected):
+                self.catalog.clearSelection()
+                self.msg.setText("部分选中模型缺失或已被筛选隐藏，请重新选择。")
+
+    def refresh_library(self):
+        cfg = self.settings()
+        self.select_models(
+            cfg["models"] if self.only_selection.isChecked() else None, cfg["mirror"]
+        )
+
+    def remember_plan(self):
+        self.saved_plan = dict(
+            **self.settings(), workers=self.workers.value(), **self.controls
+        )
+        if not self.saved_plan["models"]:
+            self.saved_plan["models"] = None
+        self.prefs.save(solve=self.saved_plan)
+
+    def restore_plan(self):
+        plan = self.saved_plan
+        cfg = plan.get("settings", {})
+        for mapping, values in [(self.advanced, cfg), (self.controls, plan)]:
+            for key in mapping:
+                if key in values:
+                    mapping[key] = values[key]
+        self.workers.setValue(plan.get("workers", 1))
+        self.temp.setValue(cfg.get("temperature", 30))
+        self.film.setValue(cfg.get("center", 3000))
+        self.side.setValue(cfg.get("side", 0))
+        self.skip.setChecked(cfg.get("skip_first", False))
+        self.group.setChecked(cfg.get("group", False))
+        self.select_models(plan.get("models"), plan.get("mirror"))
 
     def overview(self, *args):
         mirror = self.mirror.currentText() if self.mirror.currentIndex() > 0 else ""
-        names = [p.name for p in self.heatdir.glob("*.txt")]
+        self.heat_btn.setText(
+            f"指定 {len(self.heat_names)} 份载荷"
+            if self.heat_names is not None
+            else "全部热载荷"
+        )
+        self.heat_btn.setToolTip("\n".join(self.heat_names or [str(self.heatdir)]))
+        names = [
+            p.name
+            for p in self.heatdir.glob("*.txt")
+            if self.heat_names is None or p.name in self.heat_names
+        ]
         by_mirror = {}
         for name in names:
             parsed = LOAD.match(name)
@@ -483,6 +597,7 @@ class Window(QMainWindow):
         return dict(
             files=str(self.files),
             heat_dir=str(self.heatdir),
+            heat_names=self.heat_names,
             mirror=self.mirror.currentText()
             if self.mirror.currentIndex() > 0
             else None,
@@ -512,7 +627,7 @@ class Window(QMainWindow):
             self.msg.setText("未选择有效模型，请选择表格行或检查载荷与镜号")
             return
         self.async_job(
-            lambda: plan(**cfg),
+            lambda: project_plan(self.queue, **cfg),
             lambda cases: self.msg.setText(
                 f"检查完成    {len(cases)} 个求解组   /   {sum(len(c['heats']) for c in cases)} 个工况   /   未启动 ANSYS"
             ),
@@ -527,12 +642,13 @@ class Window(QMainWindow):
             self.msg.setText("未选择有效模型，请选择表格行或检查载荷与镜号")
             return
         self.async_job(
-            lambda: plan(
+            lambda: project_plan(
+                self.queue,
                 **{
                     k: v
                     for k, v in cfg.items()
                     if k not in ("workers", "timeout", "retries")
-                }
+                },
             ),
             lambda cases: self.confirm(cfg, cases),
         )
@@ -550,6 +666,9 @@ class Window(QMainWindow):
             != QMessageBox.Yes
         ):
             return
+        cfg["result_dir"] = str(self.results_root)
+        self.saved_plan = cfg
+        self.prefs.save(solve=cfg)
         path = self.queue / "plans" / f"plan_{stamp()}.json"
         path.parent.mkdir(exist_ok=True, parents=True)
         atomic(path, cfg)
@@ -638,12 +757,19 @@ class Window(QMainWindow):
             reveal(self.notice_folder)
 
     def show_results(self):
+        self.analyze(self.queue)
+
+    def analyze(self, source):
+        if self.job:
+            self.msg.setText("请等当前操作完成后再切换结果。")
+            return
+        self.results.source = source
+        self.prefs.save(result_source=source)
         self.results.scope.blockSignals(True)
         self.results.scope.setCurrentIndex(0)
         self.results.scope.blockSignals(False)
         self.results.pick.hide()
         self.results.group.hide()
-        self.results.source = self.queue
         self.results.loaded = False
         if self.nav.currentRow() == 4:
             self.results.reload()
@@ -661,7 +787,20 @@ class Window(QMainWindow):
         )
         if self.q and self.q.poll() is not None:
             self.msg.setText(f"调度器退出码 {self.q.returncode}    {self.log}")
+            report = self.queue / "publication.json"
+            if report.exists() and report.stat().st_mtime >= self.log.stat().st_ctime:
+                info = json.loads(report.read_text(encoding="utf8"))
+                if info["errors"]:
+                    self.msg.setText(
+                        f"结果整理有 {len(info['errors'])} 项异常，可到项目文件补齐。{info['errors'][0]}"
+                    )
+                elif self.q.returncode == 0:
+                    self.msg.setText(
+                        f"已将 {info['count']} 个工况整理到 {self.results_root}"
+                    )
             self.q = None
+            if self.nav.currentRow() == 5:
+                self.project.reload()
         if self.nav.currentRow() != 3 or not (self.queue / "studio.sqlite3").exists():
             return
         rows = Journal(self.queue).rows(current=True)

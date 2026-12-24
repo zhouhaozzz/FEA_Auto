@@ -118,14 +118,14 @@ def render(chart, dpi, fmt="png", limits=None):
         fig.clear()
 
 
-def save_chart(chart, dest, dpi, limits=None):
+def save_chart(chart, dest, dpi, limits=None, *, replace=True):
     dest = Path(dest)
     fmt = dest.suffix[1:].lower()
     if fmt not in ("png", "svg", "pdf", "tif", "tiff"):
         raise ValueError("请选择 PNG、SVG、PDF 或 TIFF 文件")
     check_sources(chart.records)
     data = render(chart, dpi, fmt, limits)
-    write_image(dest, data, replace=True)
+    write_image(dest, data, replace=replace)
     return [dest]
 
 
@@ -147,7 +147,7 @@ def write_image(dest, data, replace=False):
             tmp.unlink(missing_ok=True)
 
 
-def four_plan(records, dest, intersections=True):
+def four_plan(records, dest, intersections=True, *, direct=False):
     """One original set per comparable group."""
     groups = batches(records)
     if not groups:
@@ -155,7 +155,11 @@ def four_plan(records, dest, intersections=True):
     counts = Counter(key[0] for key in groups)
     plans = []
     for i, ((mirror, temp, length, *_), rows) in enumerate(groups.items(), 1):
-        folder = Path(dest) / mirror / "plots"
+        folder = Path(dest)
+        if not direct:
+            folder = folder / mirror / "plots"
+        elif len(counts) > 1:
+            folder /= mirror
         if counts[mirror] > 1:
             folder /= f"{i:02d}_{temp:g}C_{length:g}mm"
         for key in ORIGINAL:
@@ -164,8 +168,8 @@ def four_plan(records, dest, intersections=True):
     return plans
 
 
-def save_four(records, dest, dpi, replace=(), intersections=True):
-    plans = four_plan(records, dest, intersections)
+def save_four(records, dest, dpi, replace=(), intersections=True, *, direct=False):
+    plans = four_plan(records, dest, intersections, direct=direct)
     for path, _ in plans:
         if path.exists() and path not in replace:
             raise FileExistsError(f"{path} 已存在，请选择其他保存目录，原图已保留")
