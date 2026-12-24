@@ -30,6 +30,7 @@ from .flux import (
     workbook,
     write_grid,
 )
+from .outputs import destination, remember
 from .plots import Plot
 from .solver import LOAD
 from .widgets import (
@@ -66,7 +67,7 @@ class Converter(QWidget):
         self.host = host
         self.template = template
         self.standalone = standalone
-        self.dest = host.runtime
+        self.dest = destination(host.runtime, "功率密度")
         self.out = None
         self.source = None
         self.mapfile = None
@@ -431,8 +432,12 @@ class Converter(QWidget):
             return
         d = self.host.folder("选择已有的热载荷目录", self.host.heatdir)
         if d:
-            f = self.host.runtime / f"audit_{stamp()}.csv"
-            fn = partial(audit, self.beams, d, f, 2 * (1 + self.span.currentIndex()))
+            f = destination(self.host.runtime, "载荷核对") / f"audit_{stamp()}.csv"
+            run = partial(audit, self.beams, d, f, 2 * (1 + self.span.currentIndex()))
+
+            def fn():
+                f.parent.mkdir(exist_ok=True, parents=True)
+                return run()
 
             def done(rows):
                 self.host.msg.setText(
@@ -480,7 +485,8 @@ class Converter(QWidget):
                 else "请使用 ANSYS 三列 TXT，文件名示例 001_50nm_M1 SASE_100k"
             )
             show_path(self.hint, f"已转换 {len(rows)} 份分布和 {len(rows)} 张图")
-            self.host.msg.setText("已保存    " + str(d))
+            note = "" if remember(self.host.runtime, d) else "（自选路径未记入成果中心）"
+            self.host.msg.setText(f"已保存{note}    {d}")
 
         self.host.async_job(fn, done, lambda: self.setEnabled(True))
 

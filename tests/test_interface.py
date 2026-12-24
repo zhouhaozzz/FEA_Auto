@@ -20,7 +20,7 @@ def test_app(tmp_path, monkeypatch):
     assert callable(w.results.metric)
     assert w.results.logicalDpiX() > 0 and w.results.logicalDpiY() > 0
     w.show()
-    for i in range(5):
+    for i in range(6):
         w.nav.setCurrentRow(i)
         app.processEvents()
         assert w.stack.currentIndex() == i
@@ -32,8 +32,23 @@ def test_app(tmp_path, monkeypatch):
     c.go.click()
     wait(app, w)
     assert len(list(c.out.glob("*.txt"))) == 3 and w.heatdir != c.out
+    assert c.out.parent == w.runtime / "成果/功率密度"
+    w.nav.setCurrentRow(5)
+    wait(app, w)
+    assert w.outputs.selected().path == c.out
+    w.nav.setCurrentRow(0)
     c.send.click()
     assert w.stack.currentIndex() == 2 and w.heatdir == c.out
+    initial = c.out
+    monkeypatch.setattr(w, "folder", lambda *_: initial)
+    c.inspect.click()
+    wait(app, w)
+    assert c.out == w.runtime / "成果/载荷核对"
+    w.nav.setCurrentRow(5)
+    wait(app, w)
+    w.outputs.category.setCurrentText("载荷核对")
+    assert "一致 3 " in w.outputs.selected().title
+    w.nav.setCurrentRow(0)
     c.mode.button(1).click()
     c.fields[2].setText("-4")
     assert not c.go.isEnabled()
@@ -42,6 +57,7 @@ def test_app(tmp_path, monkeypatch):
     c.mode.button(2).click()
     c.load_map(next(w.heatdir.glob("*.txt")))
     c.swap.click()
+    c.dest = tmp_path / "自选导出"
     c.go.click()
     wait(app, w)
     assert len(list(c.out.glob("*.txt"))) == 1
@@ -87,6 +103,9 @@ def test_app(tmp_path, monkeypatch):
     w.close()
     w = ui.Window()
     assert len(w.models.queue) == 3
+    w.nav.setCurrentRow(5)
+    wait(app, w)
+    assert len(w.outputs.items) == 3 and c.out in {x.path for x in w.outputs.items}
     w.close()
     w = ui.Window(True)
     w.show()
@@ -97,11 +116,14 @@ def test_app(tmp_path, monkeypatch):
 
 def wait(app, w):
     until = time.monotonic() + 14
-    while w.job and time.monotonic() < until:
+    while (
+        w.job or (not w.standalone and w.outputs.reader)
+    ) and time.monotonic() < until:
         app.processEvents()
         time.sleep(0.02)
     app.processEvents()
     assert not w.job, w.msg.text()
+    assert w.standalone or not w.outputs.reader
 
 
 def test_results_ui(tmp_path, monkeypatch):
@@ -146,6 +168,11 @@ def test_results_ui(tmp_path, monkeypatch):
     assert len(list(r.last.rglob("*_path.txt"))) == 4
     with ZipFile(r.last.with_suffix(".zip")) as pack:
         assert "当前视图.png" in pack.namelist()
+    assert r.last.parent == w.runtime / "成果/后处理"
+    w.nav.setCurrentRow(5)
+    wait(app, w)
+    assert w.outputs.selected().path == r.last and "ZIP" in w.outputs.selected().detail
+    w.nav.setCurrentRow(4)
     r.scope.setCurrentIndex(2)
     assert not r.visible and not r.save.isEnabled()
     r.group.setCurrentIndex(1)

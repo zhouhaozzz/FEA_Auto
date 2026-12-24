@@ -43,7 +43,7 @@ def test_mechanical_handoff(tmp_path, monkeypatch):
         original(args, cwd, env, timeout)
 
     monkeypatch.setattr(solver, "run", isolated)
-    root = tmp_path / "r"
+    root = tmp_path / "queue"
     status = run_cases(cases, root, retries=0, min_free_gb=0, limit=101, timeout=30)
     if status != ["done"] * 3:
         errors = [r["detail"] for r in Journal(root).rows() if r["state"] == "failed"]
@@ -51,6 +51,29 @@ def test_mechanical_handoff(tmp_path, monkeypatch):
         raise AssertionError((errors, logs))
     assert len(list(root.rglob("optics.json"))) == 3
     assert len(list(root.rglob("*_face.txt"))) == 9
+    assert len(list(root.rglob("Temperature_*.txt"))) == 9
+    assert len(list(root.rglob("stage.log"))) == 6
+    for name in ("tmp", "src", "Geometry", "Files"):
+        assert not list(root.rglob(name))
+    assert len(list((files / "Model").glob("*.pmdb"))) == 3
+
+    def unexpected_run(*_):
+        raise AssertionError("already completed")
+
+    monkeypatch.setattr(solver, "run", unexpected_run)
+    assert run_cases(cases, root, retries=0, min_free_gb=0, limit=101) == status
+    assert all(r["tries"] == 1 for r in Journal(root).rows())
+
+    from studio.outputs import catalog
+
+    items, warning = catalog(tmp_path)
+    assert not warning and len(items) == 9
+    assert {item.path.name for item in items} == {
+        "optics.json",
+        "Thermal",
+        "Deformation_all",
+    }
+    assert all(item.category == "求解" and "50nm" in item.title for item in items)
 
     from benchmarks.compare import compare
 

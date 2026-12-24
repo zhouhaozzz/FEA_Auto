@@ -33,7 +33,7 @@ def atomic(path, data):
 
 
 @contextmanager
-def exclusive(root):
+def exclusive(root, busy_message="已有调度器管理此项目"):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "dispatcher.lock").open("a+b") as f:
         f.seek(0)
@@ -47,7 +47,7 @@ def exclusive(root):
 
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as e:
-            raise RuntimeError("已有调度器管理此项目") from e
+            raise RuntimeError(busy_message) from e
         yield
 
 

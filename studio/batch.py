@@ -1,9 +1,11 @@
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
 
+from .cleanup import retire_stage
 from .journal import Journal, atomic, exclusive, sha
 from .solver import STAGES, calculate
 
@@ -65,12 +67,21 @@ def run_cases(
                             atomic(attempt / "case.json", case)
                             files = compute(case, stage, attempt, previous, timeout)
                             saved = db.checkpoint(key, parent, files, attempt)
-                            break
                         except Exception as exc:
                             db.update(key, "failed", f"{type(exc).__name__}: {exc}")
                             if retry == retries:
                                 return "failed"
                             time.sleep(min(8, 0.25 * 2**retry))
+                            continue
+                        # Cleanup errors must not invalidate a committed stage or retry a solve.
+                        if compute is calculate:
+                            try:
+                                retire_stage(root, attempt, stage, files)
+                            except Exception:
+                                logging.getLogger(__name__).exception(
+                                    "阶段已完成，清理时出错 %s", attempt
+                                )
+                        break
                 parent = sha(saved / "verified.json")
                 previous = saved
             return "done"

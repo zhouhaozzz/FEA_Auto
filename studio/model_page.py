@@ -511,12 +511,17 @@ class ModelPage(QWidget):
         self.finished, statuses = result
         self.open.setEnabled(True)
         incomplete = [s for s in statuses if s.startswith(("失败", "暂停"))]
+        retained = sum(s.startswith("新建 ") for s in statuses)
+        summary = f"队列 {len(statuses)} 件    ·    未完成 {len(incomplete)} 件"
+        if retained:
+            summary += f"    ·    {retained} 件临时目录已保留，可在成果中心检查"
+        elif "新建" in statuses:
+            summary += f"    ·    已清理 {statuses.count('新建')} 件成功任务的临时目录"
+        else:
+            summary += "    ·    再次启动将校验并复用已完成模型"
         self.use.setEnabled(not incomplete)
-        show_path(
-            self.note,
-            f"队列 {len(statuses)} 个    ·    未完成 {len(incomplete)} 个    ·    再次启动将校验并复用已完成模型",
-        )
-        self.host.msg.setText(incomplete[0] if incomplete else str(self.finished))
+        show_path(self.note, summary)
+        self.host.msg.setText(incomplete[0] if incomplete else str(self.finished / "Model"))
 
     def apply(self):
         self.host.files = self.finished

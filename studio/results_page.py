@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .flux import workbook
+from .outputs import destination, remember
 from .plots import Plot
 from .results import METRICS, export_report, groups, scan
 from .widgets import (
@@ -45,7 +46,7 @@ class ResultsPage(QWidget):
         self.loaded = False
         self.records = []
         self.visible = []
-        self.dest = host.runtime
+        self.dest = destination(host.runtime, "后处理")
         self.beams = host.beams
         self.excel = host.converter.source
         self.setAcceptDrops(True)
@@ -524,7 +525,8 @@ class ResultsPage(QWidget):
         def done(path):
             self.last = path
             self.open.setEnabled(True)
-            self.host.msg.setText(f"已保存报表与压缩包    {path}.zip")
+            note = "" if remember(self.host.runtime, path) else "（自选路径未记入成果中心）"
+            self.host.msg.setText(f"已保存报表与压缩包{note}    {path}.zip")
 
         self.save.setEnabled(False)
         self.host.async_job(fn, done, lambda: self.save.setEnabled(bool(self.visible)))

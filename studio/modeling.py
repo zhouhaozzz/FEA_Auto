@@ -19,6 +19,7 @@ import psutil
 from src.geometry import GeometryParameters
 from src.simple_framework.model_defs import MODEL_DEFINITIONS
 
+from .cleanup import retire_cad
 from .journal import atomic, exclusive, fingerprint, sha
 from .solver import ROOT, kind
 from .worker import run
@@ -295,6 +296,7 @@ def build(
     from .__main__ import busy
 
     designs = list(dict.fromkeys(designs))
+    root = Path(root).resolve()
     if not designs or not 1 <= workers <= 16:
         raise ValueError("请检查队列和并发数")
     old = Path(existing)
@@ -346,15 +348,16 @@ def build(
             return "暂停"
         script = MODEL_DEFINITIONS[d.model]["script"]
         dest = models / d.name
-        receipt = batch / (fingerprint(d.name)[:16] + ".json")
+        receipt = batch / "receipts" / (fingerprint(d.name)[:16] + ".json")
+        previous = receipt if receipt.exists() else batch / receipt.name
         prior = old / "Model" / d.name
-        if dest.exists() and receipt.exists():
+        if dest.exists() and previous.exists():
             try:
-                if sha(dest) == json.loads(receipt.read_text(encoding="utf8"))[
+                if sha(dest) == json.loads(previous.read_text(encoding="utf8"))[
                     "hash"
                 ] and (not prior.is_file() or sha(prior) == sha(dest)):
                     return "复用"
-            except (ValueError, KeyError, OSError):
+            except (ValueError, KeyError, TypeError, OSError):
                 pass
         if (
             prior.is_file()
@@ -363,7 +366,8 @@ def build(
         ):
             tmp = dest.with_suffix(".part")
             shutil.copyfile(prior, tmp)
-            if sha(tmp) != sha(prior):
+            expected = sha(tmp)
+            if expected != inputs.get(d.name) or expected != sha(prior):
                 raise ValueError(f"复制过程中文件发生变化 {prior.name}")
             os.replace(tmp, dest)
             status = "已有"
@@ -376,7 +380,7 @@ def build(
                 if isolated and (reason := isolation_issue(batch)):
                     paused = True
                     return "暂停 " + reason
-                task = Path(tempfile.mkdtemp(dir=batch, prefix="cad_"))
+                task = Path(tempfile.mkdtemp(dir=batch / "work", prefix="cad_"))
                 (task / "Geometry").mkdir()
                 (task / "tmp").mkdir()
                 for f in [script, "read_write.py", "cad_session.py"]:
@@ -433,7 +437,10 @@ def build(
                     output = task / "Files" / "Model" / d.name
                     if not output.is_file() or not output.stat().st_size:
                         raise ValueError("未生成预期的 PMDB")
+                    expected = sha(output)
                     os.replace(output, dest)
+                    if sha(dest) != expected:
+                        raise ValueError("归档模型校验失败")
                     status = "新建"
                     break
                 except (OSError, RuntimeError, ValueError) as exc:
@@ -444,11 +451,18 @@ def build(
                         ) from exc
                     if retry or (stop and stop.is_set()):
                         raise RuntimeError(f"{exc}   详见 {task}") from exc
-        atomic(receipt, dict(file=d.name, hash=sha(dest), status=status))
+        meta = {"file": d.name, "hash": expected, "status": status}
+        if status == "新建":
+            meta["attempt"] = task.name
+        atomic(receipt, meta)
+        if status == "新建" and not retire_cad(batch, task):
+            return "新建 临时目录已保留，稍后可在成果中心检查"
         return status
 
     with exclusive(root):
         models.mkdir(exist_ok=True, parents=True)
+        (batch / "receipts").mkdir(exist_ok=True)
+        (batch / "work").mkdir(exist_ok=True)
         material = old / "Material/SYS.engd"
         if (
             material.exists()

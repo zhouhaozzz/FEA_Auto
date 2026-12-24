@@ -13,10 +13,8 @@ from PySide6.QtCore import (
     QRunnable,
     QThreadPool,
     QTimer,
-    QUrl,
     Signal,
 )
-from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -51,6 +49,7 @@ from .widgets import (
     grid,
     label,
     path_label,
+    reveal,
     row,
     show_path,
     stamp,
@@ -126,17 +125,13 @@ class Window(QMainWindow):
                 "03    项目与求解",
                 "04    任务监控",
                 "05    数据后处理",
+                "06    成果中心",
             ]
         )
         sidebar.addWidget(nav, 1)
         self.load = label("", "Note")
         sidebar.addWidget(self.load)
-        sidebar.addWidget(
-            button(
-                "打开结果目录",
-                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.runtime))),
-            )
-        )
+        sidebar.addWidget(button("打开默认导出目录", self.open_exports))
         outer.addWidget(side)
         right = QVBoxLayout()
         right.setSpacing(13)
@@ -161,6 +156,7 @@ class Window(QMainWindow):
             side.hide()
             return
         from .model_page import ModelPage
+        from .output_page import OutputPage
         from .results_page import ResultsPage
 
         self.models = ModelPage(self)
@@ -169,6 +165,8 @@ class Window(QMainWindow):
         self.monitor()
         self.results = ResultsPage(self, LOCAL / "validation_data/results")
         self.page("RESULTS    /    OPTICS", "数据后处理").addWidget(self.results, 1)
+        self.outputs = OutputPage(self, Job)
+        self.page("LIBRARY    /    OUTPUTS", "成果中心").addWidget(self.outputs, 1)
         nav.currentRowChanged.connect(self.navigate)
         nav.setCurrentRow(0)
         self.timer = QTimer(self)
@@ -191,12 +189,23 @@ class Window(QMainWindow):
                     "双击模型回到建模页编辑尺寸。求解前请先检查计划。",
                     "此处只显示新版队列，原有计算不会被接管。",
                     "选择工况查看曲线，Ctrl 多选对比。",
+                    "双击打开所在目录。建模过程中可点击刷新，查看已经生成的模型。",
                 ][i]
             )
         if i == 4 and not self.results.loaded:
             self.results.reload()
         if i == 3:
             self.refresh()
+        if i == 5:
+            self.outputs.reload()
+
+    def open_exports(self):
+        folder = self.runtime / "成果"
+        try:
+            folder.mkdir(exist_ok=True)
+            reveal(folder)
+        except OSError as exc:
+            self.msg.setText(str(exc))
 
     def set_heat(self, path):
         self.heatdir = path
@@ -208,7 +217,7 @@ class Window(QMainWindow):
         self.msg.setText("已选择新载荷，请检查匹配工况。尚未启动求解。")
 
     def closeEvent(self, event):
-        if self.job:
+        if self.job or (not self.standalone and self.outputs.reader):
             self.msg.setText("后台任务仍在执行，请等待完成后关闭。")
             event.ignore()
             return
@@ -244,6 +253,8 @@ class Window(QMainWindow):
             return
         self.msg.setText("处理完成")
         self.done(value)
+        if not self.standalone and self.nav.currentRow() == 5 and not self.job:
+            self.outputs.reload()
         if (
             not self.standalone
             and self.nav.currentRow() == 4
@@ -519,7 +530,8 @@ class Window(QMainWindow):
             != QMessageBox.Yes
         ):
             return
-        path = self.runtime / f"plan_{stamp()}.json"
+        path = self.queue / "plans" / f"plan_{stamp()}.json"
+        path.parent.mkdir(exist_ok=True, parents=True)
         atomic(path, cfg)
         self.log = path.with_suffix(".log")
         with self.log.open("w") as log:
