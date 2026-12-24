@@ -124,15 +124,15 @@ class ResultsPage(QWidget):
         vb = QVBoxLayout(chart)
         vb.setContentsMargins(0, 7, 0, 0)
         self.view = combo(["面形对比", "去二次面形", "斜率对比", "铜管长度趋势"])
-        self.metric = combo(list(METRICS.values())[:6])
-        self.metric.hide()
+        self.trend_metric = combo(list(METRICS.values())[:6])
+        self.trend_metric.hide()
         self.view.currentIndexChanged.connect(self.plot)
-        self.metric.currentIndexChanged.connect(self.plot)
+        self.trend_metric.currentIndexChanged.connect(self.plot)
         self.detail = path_label()
         row(
             vb,
             self.view,
-            self.metric,
+            self.trend_metric,
             self.detail,
             button("同长度对比", self.compare),
             button("定位文件", self.locate),
@@ -420,7 +420,7 @@ class ResultsPage(QWidget):
     def plot(self, *_):
         selected = self.selected()
         mode = self.view.currentIndex()
-        self.metric.setVisible(mode == 3)
+        self.trend_metric.setVisible(mode == 3)
         if not selected:
             show_path(self.detail, "点击表格行查看曲线")
             self.chart.empty("没有选中的结果")
@@ -429,7 +429,7 @@ class ResultsPage(QWidget):
         lines = []
         notes = []
         if mode == 3:
-            key = list(METRICS)[self.metric.currentIndex()]
+            key = list(METRICS)[self.trend_metric.currentIndex()]
             unit = METRICS[key].split()[-1]
             for items in groups(self.visible):
                 first = items[0]

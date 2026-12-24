@@ -16,6 +16,9 @@ def test_app(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "DATA", tmp_path / "files")
     app = ui.QApplication.instance() or ui.QApplication([])
     w = ui.Window()
+    # Qt calls QWidget.metric() during layout, even for pages not yet shown.
+    assert callable(w.results.metric)
+    assert w.results.logicalDpiX() > 0 and w.results.logicalDpiY() > 0
     w.show()
     for i in range(5):
         w.nav.setCurrentRow(i)
@@ -103,6 +106,9 @@ def test_results_ui(tmp_path, monkeypatch):
     r = w.results
     assert len(r.records) == 12 and len(r.chart.series) == 3
     r.view.setCurrentIndex(3)
+    assert r.trend_metric.isVisible()
+    r.trend_metric.setCurrentIndex(1)
+    assert r.chart.unit == "nrad"
     assert len(r.chart.series) == 3 and all(
         len(line[1]) == 4 for line in r.chart.series
     )
