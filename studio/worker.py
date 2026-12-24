@@ -54,6 +54,10 @@ def windows_run(command, cwd, env, timeout):
     info["BasicLimitInformation"]["LimitFlags"] |= (
         win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     )
+    if env.get("STUDIO_ISOLATED_CAD") == "1":
+        limits = info["BasicLimitInformation"]
+        limits["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_PRIORITY_CLASS
+        limits["PriorityClass"] = win32process.BELOW_NORMAL_PRIORITY_CLASS
     win32job.SetInformationJobObject(
         job, win32job.JobObjectExtendedLimitInformation, info
     )

@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QFileDialog,
     QHeaderView,
     QLineEdit,
@@ -186,10 +187,25 @@ class ModelPage(QWidget):
         self.jobs.currentCellChanged.connect(self.select)
         self.workers = QSpinBox()
         self.workers.setRange(1, 16)
+        self.isolated = QCheckBox("隔离建模")
+        self.isolated.setToolTip(
+            "原求解运行时可用。单独启动后台 SpaceClaim 2024 R2，低优先级逐件建模。"
+            "仍需可用的建模许可证，并共享系统内存。"
+        )
+        self.isolated.toggled.connect(self.toggle_isolation)
         self.start_btn = button("开始建模", self.start, True)
         self.pause = button("暂停", self.stop.set)
         self.pause.setEnabled(False)
-        row(box, label("并发"), self.workers, None, self.pause, self.start_btn)
+        row(
+            box,
+            self.isolated,
+            None,
+            label("并发"),
+            self.workers,
+            None,
+            self.pause,
+            self.start_btn,
+        )
         split.addWidget(right)
         split.setSizes([430, 570])
         v.addWidget(split, 1)
@@ -215,6 +231,16 @@ class ModelPage(QWidget):
         self.jobs_panel.setHidden(expand)
         self.escape.setEnabled(expand)
         self.preview.enlarge.setText("收起" if expand else "放大")
+
+    def toggle_isolation(self, enabled):
+        if enabled:
+            self.normal_workers = self.workers.value()
+            self.workers.setValue(1)
+            self.host.msg.setText(self.isolated.toolTip())
+        else:
+            self.workers.setValue(self.normal_workers)
+            self.host.msg.setText("常规建模会在检测到其他 ANSYS 任务时暂停启动。")
+        self.workers.setEnabled(not enabled and not self.running)
 
     def restore_preview(self):
         if self.editor.isHidden():
@@ -401,13 +427,21 @@ class ModelPage(QWidget):
             cell = self.jobs.item(self.indices[name], 3)
             cell.setText(status.split(" ")[0])
             cell.setToolTip(status)
-        self.completed += 1
-        self.count.setText(f"完成    {self.completed} / {len(self.queue)}")
+        if not status.startswith(("失败", "暂停")):
+            self.completed += 1
+        self.count.setText(f"已完成    {self.completed} / {len(self.queue)}")
 
     def lock(self, flag):
         self.running = flag
-        for widget in [self.start_btn, self.remove, self.clear, self.add, self.workers]:
+        for widget in [
+            self.start_btn,
+            self.remove,
+            self.clear,
+            self.add,
+            self.isolated,
+        ]:
             widget.setEnabled(not flag)
+        self.workers.setEnabled(not flag and not self.isolated.isChecked())
         self.pause.setEnabled(flag)
         self.refresh()
 
@@ -420,22 +454,40 @@ class ModelPage(QWidget):
             and (self.host.files / "Model" / n).stat().st_size > 0
             for n in self.queue
         )
-        if not copy_only and (busy() or (self.host.q and self.host.q.poll() is None)):
-            self.host.msg.setText(
-                "检测到运行中的 ANSYS 或调度队列，已保留参数和队列，暂不启动建模。"
-            )
-            return
-        if not copy_only and (
-            QMessageBox.question(
-                self,
-                "建模确认",
-                f"共 {len(self.queue)} 个模型，已有文件将复制使用。其余模型需启动 ANSYS Geometry，是否继续？",
-            )
-            != QMessageBox.Yes
+        isolated = self.isolated.isChecked()
+        if (
+            not copy_only
+            and not isolated
+            and (busy() or (self.host.q and self.host.q.poll() is None))
         ):
+            self.host.msg.setText(
+                "检测到 ANSYS 或调度队列，参数和队列已保留。可勾选“隔离建模”后再次开始，或等当前任务结束。"
+            )
             return
+        if not copy_only:
+            message = f"共 {len(self.queue)} 个模型，已有文件将复制使用。"
+            if isolated:
+                message += (
+                    "\n新模型将用独立的后台 SpaceClaim 逐件生成，优先级低于正常。"
+                    "\n不会接管原求解，但会使用建模许可证并共享 CPU 和内存，可能影响求解速度。"
+                    "\n确认开始隔离建模？"
+                )
+            else:
+                message += "其余模型需启动 ANSYS Geometry，是否继续？"
+            if (
+                QMessageBox.question(
+                    self,
+                    "建模确认",
+                    message,
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
         self.rebuild()
         self.completed = 0
+        self.count.setText(f"已完成    0 / {len(self.queue)}")
         self.stop.clear()
         self.lock(True)
         fn = partial(
@@ -446,8 +498,14 @@ class ModelPage(QWidget):
             self.workers.value(),
             self.stop,
             self.progress.emit,
+            isolated=isolated,
+            allow_launch=not copy_only,
         )
         self.host.async_job(fn, self.done, lambda: self.lock(False))
+        if isolated and not copy_only:
+            self.host.msg.setText(
+                "隔离建模中，逐件生成。点击“暂停”后将在当前模型结束时停止。"
+            )
 
     def done(self, result):
         self.finished, statuses = result

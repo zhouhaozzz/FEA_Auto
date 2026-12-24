@@ -11,7 +11,10 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+
+import psutil
 
 from src.geometry import GeometryParameters
 from src.simple_framework.model_defs import MODEL_DEFINITIONS
@@ -254,8 +257,40 @@ def restore_queue(path):
     return designs
 
 
+def isolation_issue(folder):
+    if os.name != "nt":
+        return "隔离建模需要 Windows 和 SpaceClaim 2024 R2"
+    install = os.environ.get("AWP_ROOT242")
+    if not install or not (Path(install) / "scdm/SpaceClaim.exe").is_file():
+        return "未找到 SpaceClaim 2024 R2，请检查 AWP_ROOT242"
+    manifest = (
+        Path(install) / "Addins/ApiServer/Presentation.ApiServerAddIn.Manifest.xml"
+    )
+    if not manifest.is_file():
+        return "未找到 SpaceClaim 的 ApiServer 插件"
+    try:
+        version("ansys-geometry-core")
+    except PackageNotFoundError:
+        return "缺少建模依赖，请安装 requirements-ansys.txt"
+    if psutil.virtual_memory().percent >= 85:
+        return "内存占用达到 85%，释放内存后可继续"
+    if shutil.disk_usage(folder).free < 2 * 2**30:
+        return "建模磁盘可用空间不足 2 GiB，释放空间后可继续"
+    return ""
+
+
 def build(
-    designs, root, existing, workers=1, stop=None, tick=None, runner=run, guard=None
+    designs,
+    root,
+    existing,
+    workers=1,
+    stop=None,
+    tick=None,
+    runner=run,
+    guard=None,
+    *,
+    isolated=False,
+    allow_launch=True,
 ):
     from .__main__ import busy
 
@@ -268,13 +303,18 @@ def build(
         and (old / "Model" / d.name).stat().st_size > 0
         for d in designs
     )
-    if not copy_only and (guard or busy)():
+    if not copy_only and not allow_launch:
+        raise RuntimeError("已有模型已变化，本次仅允许复制，请重新检查队列")
+    if isolated:
+        workers = 1
+    elif not copy_only and (guard or busy)():
         raise RuntimeError("检测到已运行的 ANSYS，暂不启动建模")
     src = ROOT / "Geometry"
     source_hash = {
         f: sha(src / f)
         for f in {
             "read_write.py",
+            "cad_session.py",
             *(MODEL_DEFINITIONS[d.model]["script"] for d in designs),
         }
     }
@@ -288,6 +328,7 @@ def build(
         root
         / fingerprint(
             [
+                "spaceclaim-242" if isolated else "auto",
                 sorted(d.name for d in designs),
                 source_hash,
                 inputs,
@@ -297,8 +338,10 @@ def build(
     )
     files = batch / "Files"
     models = files / "Model"
+    paused = False
 
     def process(d):
+        nonlocal paused
         if stop and stop.is_set():
             return "暂停"
         script = MODEL_DEFINITIONS[d.model]["script"]
@@ -328,10 +371,15 @@ def build(
             if copy_only:
                 raise RuntimeError("已有模型已变化，请重新选择")
             for retry in range(2):
+                if paused or (stop and stop.is_set()):
+                    return "暂停"
+                if isolated and (reason := isolation_issue(batch)):
+                    paused = True
+                    return "暂停 " + reason
                 task = Path(tempfile.mkdtemp(dir=batch, prefix="cad_"))
                 (task / "Geometry").mkdir()
                 (task / "tmp").mkdir()
-                for f in [script, "read_write.py"]:
+                for f in [script, "read_write.py", "cad_session.py"]:
                     target = task / "Geometry" / f
                     shutil.copyfile(src / f, target)
                     if sha(target) != source_hash[f]:
@@ -350,6 +398,25 @@ def build(
                     PYTHONUTF8="1",
                     PYTHONNOUSERSITE="1",
                 )
+                if isolated:
+                    for key in (
+                        "ANSRV_GEO_HOST",
+                        "ANSRV_GEO_PORT",
+                        "ANSYS_GEOMETRY_SERVICE_ROOT",
+                        "API_ADDRESS",
+                        "API_PORT",
+                        "API_VERSION",
+                        "ANS_DSCO_REMOTE_LOGS_FOLDER",
+                    ):
+                        env.pop(key, None)
+                    env.update(
+                        STUDIO_ISOLATED_CAD="1",
+                        SPACECLAIM_MODE="2",
+                        TMPDIR=str(task / "tmp"),
+                        OMP_NUM_THREADS="1",
+                        OPENBLAS_NUM_THREADS="1",
+                        MKL_NUM_THREADS="1",
+                    )
                 try:
                     runner(
                         [
@@ -370,6 +437,11 @@ def build(
                     status = "新建"
                     break
                 except (OSError, RuntimeError, ValueError) as exc:
+                    error = task / "cad_error.txt"
+                    if isolated and error.is_file():
+                        raise RuntimeError(
+                            f"{error.read_text(encoding='utf8')}   详见 {task}"
+                        ) from exc
                     if retry or (stop and stop.is_set()):
                         raise RuntimeError(f"{exc}   详见 {task}") from exc
         atomic(receipt, dict(file=d.name, hash=sha(dest), status=status))
@@ -386,10 +458,13 @@ def build(
             shutil.copyfile(material, files / "Material/SYS.engd")
 
         def task(d):
+            nonlocal paused
             try:
                 status = process(d)
             except (ValueError, RuntimeError, OSError) as e:
                 status = "失败 " + str(e)
+                if isolated:
+                    paused = True
             if tick:
                 tick(d.name, status)
             return status

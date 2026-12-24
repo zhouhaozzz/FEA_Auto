@@ -1,5 +1,5 @@
 from pint import Quantity
-from ansys.geometry.core import launch_modeler
+from cad_session import launch_modeler
 from ansys.geometry.core import Modeler
 from ansys.geometry.core.misc import UNITS, Distance
 from ansys.geometry.core.sketch import Sketch

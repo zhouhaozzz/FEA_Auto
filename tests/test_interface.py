@@ -58,7 +58,32 @@ def test_app(tmp_path, monkeypatch):
         assert m.active and m.active[0].model == kind
     monkeypatch.setattr("studio.model_page.busy", lambda: True)
     m.start_btn.click()
-    assert not w.job and "ANSYS" in w.msg.text()
+    assert not w.job and "隔离建模" in w.msg.text() and "ANSYS" in w.msg.text()
+    m.workers.setValue(4)
+    m.isolated.click()
+    assert not m.workers.isEnabled() and m.workers.value() == 1
+    monkeypatch.setattr(ui.QMessageBox, "question", lambda *_: ui.QMessageBox.No)
+    m.start_btn.click()
+    assert not w.job and len(m.queue) == 3
+    calls = []
+
+    def simulate(
+        designs, root, existing, workers, stop, tick, *, isolated, allow_launch
+    ):
+        assert allow_launch
+        calls.append((len(designs), workers, isolated))
+        return root, ["暂停"] * len(designs)
+
+    monkeypatch.setattr("studio.model_page.build", simulate)
+    monkeypatch.setattr(ui.QMessageBox, "question", lambda *_: ui.QMessageBox.Yes)
+    m.start_btn.click()
+    assert m.running and not m.isolated.isEnabled()
+    wait(app, w)
+    assert calls == [(3, 1, True)]
+    assert m.isolated.isEnabled() and not m.workers.isEnabled()
+    assert not m.use.isEnabled()
+    m.isolated.click()
+    assert m.workers.isEnabled() and m.workers.value() == 4
     w.close()
     w = ui.Window()
     assert len(w.models.queue) == 3
