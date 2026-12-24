@@ -36,11 +36,17 @@ def remember(runtime, path):
         destination(runtime, "后处理"),
     ):
         return True
+    return remember_paths(runtime, [path])
+
+
+def remember_paths(runtime, paths):
+    """Index explicit exports together, without a sidecar in the user's folder."""
     try:
         with closing(sqlite3.connect(runtime / "exports.sqlite3", timeout=1)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS exports(path TEXT PRIMARY KEY)")
-            db.execute(
-                "INSERT OR IGNORE INTO exports VALUES (?)", (str(path.resolve()),)
+            db.executemany(
+                "INSERT OR IGNORE INTO exports VALUES (?)",
+                [(str(path.resolve()),) for path in paths],
             )
         return True
     except (OSError, RuntimeError, sqlite3.Error) as exc:
@@ -78,6 +84,17 @@ def _model_title(models):
 
 
 def _export(path):
+    if (
+        path.suffix.lower() in (".png", ".tif", ".tiff", ".svg", ".pdf")
+        and path.is_file()
+    ):
+        return Output(
+            "后处理",
+            path.name,
+            "图片  ·  " + path.suffix[1:].upper(),
+            path,
+            path.stat().st_mtime,
+        )
     if re.fullmatch(r"audit_\d{8}_\d{6}_\d{6}\.csv", path.name) and path.is_file():
         with path.open(encoding="utf-8-sig", newline="") as source:
             counts = Counter(r.get("status") for r in csv.DictReader(source))

@@ -7,7 +7,7 @@ import time
 import sys
 from ansys.mechanical.core import App
 import numpy as np
-from solve_checks import check_solution
+from solve_checks import check_solution, studio_app
 import read_write as rw #一些辅助函数
 import time
 
@@ -414,7 +414,7 @@ def create_mechanical_app(max_retries=4, base_delay_s=2.0):
     last_error = None
     for attempt in range(1, max_retries + 1):
         try:
-            app = App(version=242, private_appdata=True, copy_profile=False) if os.getenv("STUDIO_GROUP") else App()
+            app = studio_app(App) if os.getenv("STUDIO_GROUP") else App()
             app.update_globals(globals())
             return app
         except Exception as exc:

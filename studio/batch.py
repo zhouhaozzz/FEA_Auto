@@ -7,7 +7,7 @@ import psutil
 
 from .cleanup import retire_stage
 from .journal import Journal, atomic, exclusive, sha
-from .solver import STAGES, calculate
+from .solver import STAGES, ExportFormatError, calculate
 
 
 def run_cases(
@@ -67,6 +67,12 @@ def run_cases(
                             atomic(attempt / "case.json", case)
                             files = compute(case, stage, attempt, previous, timeout)
                             saved = db.checkpoint(key, parent, files, attempt)
+                        except ExportFormatError as exc:
+                            stop.touch(exist_ok=True)
+                            db.update(
+                                key, "failed", f"导出配置错误，已暂停新任务。{exc}"
+                            )
+                            return "failed"
                         except Exception as exc:
                             db.update(key, "failed", f"{type(exc).__name__}: {exc}")
                             if retry == retries:

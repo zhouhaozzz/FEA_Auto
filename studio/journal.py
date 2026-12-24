@@ -77,7 +77,14 @@ class Journal:
             db.close()
 
     def seed(self, items):
+        items = list(items)
         with self.db() as d:
+            d.execute("CREATE TABLE IF NOT EXISTS current_plan(id TEXT PRIMARY KEY)")
+            d.execute("DELETE FROM current_plan")
+            d.executemany(
+                "INSERT OR IGNORE INTO current_plan VALUES (?)",
+                [(k,) for k, _, _ in items],
+            )
             d.executemany(
                 "INSERT OR IGNORE INTO tasks(id,title,stage,state,updated) VALUES (?,?,?,'pending',?)",
                 [(k, title, stage, time.time()) for k, title, stage in items],
@@ -87,8 +94,17 @@ class Journal:
         with self.db() as d:
             return d.execute("SELECT * FROM tasks WHERE id=?", (key,)).fetchone()
 
-    def rows(self):
+    def rows(self, current=False):
         with self.db() as d:
+            if (
+                current
+                and d.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='current_plan'"
+                ).fetchone()
+            ):
+                return d.execute(
+                    "SELECT tasks.* FROM tasks JOIN current_plan USING(id) ORDER BY updated DESC"
+                ).fetchall()
             return d.execute("SELECT * FROM tasks ORDER BY updated DESC").fetchall()
 
     def update(self, key, state, detail="", manifest=None):

@@ -152,6 +152,42 @@ def test_results_ui(tmp_path, monkeypatch):
     wait(app, w)
     r = w.results
     assert len(r.records) == 12 and len(r.chart.series) == 3
+    assert r.view.currentIndex() == 3 and r.dpi.value() == 300
+    assert not r.bundle.isChecked() and not r.collect.isChecked()
+    assert r.single.isEnabled() and r.four.isEnabled()
+    assert r.chart.limits() is None
+    name = "studio.results_page.QFileDialog.getSaveFileName"
+    monkeypatch.setattr(name, lambda *_: ("", ""))
+    r.single.click()
+    assert not w.job and not list(r.dest.iterdir())
+    path = r.dest / "当前图"
+    monkeypatch.setattr(name, lambda *_: (str(path), "SVG (*.svg)"))
+    r.single.click()
+    wait(app, w)
+    svg = path.with_suffix(".svg")
+    assert list(r.dest.iterdir()) == [svg]
+    assert "OFHC Length / mm" in svg.read_text(encoding="utf8")
+    w.nav.setCurrentRow(5)
+    wait(app, w)
+    assert w.outputs.selected().path == svg and "图片" in w.outputs.info.text()
+    w.nav.setCurrentRow(4)
+    from PySide6.QtWidgets import QDialog, QPushButton
+
+    r.preview.click()
+    wait(app, w)
+    win = r.findChild(QDialog)
+    assert win and win.isVisible()
+    path = tmp_path / "预览另存.png"
+    monkeypatch.setattr(name, lambda *_: (str(path), "PNG (*.png)"))
+    next(b for b in win.findChildren(QPushButton) if "保存当前图" in b.text()).click()
+    wait(app, w)
+    assert path.read_bytes().startswith(b"\x89PNG")
+    r.compare_profiles()
+    assert r.view.currentIndex() == 0
+    for mode in range(3):
+        r.view.setCurrentIndex(mode)
+        assert len(r.chart.series) == 3 and r.single.isEnabled()
+        assert not r.trend_metric.isVisible()
     r.view.setCurrentIndex(3)
     assert r.trend_metric.isVisible()
     r.trend_metric.setCurrentIndex(1)
@@ -161,6 +197,21 @@ def test_results_ui(tmp_path, monkeypatch):
     )
     r.filters[1].setCurrentIndex(1)
     assert len(r.visible) == 4 and len(r.chart.series) == 1
+    monkeypatch.setattr(w, "folder", lambda *_: tmp_path / "四图")
+    r.four.click()
+    wait(app, w)
+    assert r.last == tmp_path / "四图/M1/plots"
+    assert len(list(r.last.glob("*.png"))) == 4
+    monkeypatch.setattr(ui.QMessageBox, "question", lambda *_: ui.QMessageBox.No)
+    r.four.click()
+    assert "取消" in w.msg.text() and not w.job
+    r.save.click()
+    wait(app, w)
+    assert (r.last / "面形统计.xlsx").exists()
+    assert not (r.last / "当前视图.png").exists()
+    assert not (r.last / "raw").exists()
+    assert not list(tmp_path.rglob("*.zip"))
+    r.bundle.click()
     r.collect.click()
     r.save.click()
     wait(app, w)
@@ -171,7 +222,8 @@ def test_results_ui(tmp_path, monkeypatch):
     assert r.last.parent == w.runtime / "成果/后处理"
     w.nav.setCurrentRow(5)
     wait(app, w)
-    assert w.outputs.selected().path == r.last and "ZIP" in w.outputs.selected().detail
+    assert w.outputs.items[0].path == r.last and "ZIP" in w.outputs.items[0].detail
+    assert len(w.outputs.items) == 8
     w.nav.setCurrentRow(4)
     r.scope.setCurrentIndex(2)
     assert not r.visible and not r.save.isEnabled()
@@ -180,6 +232,46 @@ def test_results_ui(tmp_path, monkeypatch):
     assert len(r.visible) == 12 and r.records[0].foot == 112
     r.problem.click()
     assert not r.visible and not r.save.isEnabled()
+    assert not r.single.isEnabled() and not r.four.isEnabled()
+    w.close()
+
+
+def test_current_monitor(tmp_path, monkeypatch):
+    from studio.journal import Journal
+
+    monkeypatch.setattr(ui, "LOCAL", tmp_path)
+    monkeypatch.setattr(ui, "RUNTIME", tmp_path / "run")
+    monkeypatch.setattr(ui, "DATA", tmp_path / "files")
+    opened = []
+    monkeypatch.setattr(ui, "reveal", opened.append)
+    app = ui.QApplication.instance() or ui.QApplication([])
+    w = ui.Window()
+    w.show()
+    db = Journal(w.queue)
+    db.seed([("OLD-thermal", "past", "thermal")])
+    db.update("OLD-thermal", "failed", "old")
+    db.seed([("ABC-" + s, "new", s) for s in ("thermal", "structure", "optics")])
+    folder = w.queue / "ABC/t1"
+    folder.mkdir(parents=True)
+    (folder / "stage.log").write_text(
+        "[Warning] 目标节点在源点数据的边界之外。\n", encoding="utf8"
+    )
+    data = folder / "data"
+    data.write_bytes(b"thermal")
+    db.update("ABC-thermal", "running")
+    db.checkpoint("ABC-thermal", "ABC", [data], folder)
+    w.nav.setCurrentRow(3)
+    app.processEvents()
+    assert w.records.rowCount() == 3 and "失败 0" in w.state.text()
+    assert w.notice.isVisible() and "映射警告" in w.notice.text()
+    w.show_log.click()
+    assert opened == [folder]
+    db.update("ABC-structure", "running")
+    db.update("ABC-structure", "failed", "缺少坐标")
+    (w.queue / "pause").touch()
+    w.refresh()
+    assert "缺少坐标" in w.notice.text() and "已暂停" in w.state.text()
+    assert not w.pause_btn.isEnabled()
     w.close()
 
 

@@ -8,16 +8,8 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
 
-COLORS = (
-    "#52e0c4",
-    "#ffbb65",
-    "#72b7ff",
-    "#ed8fb9",
-    "#c3a6ff",
-    "#bbdc78",
-    "#ef8974",
-    "#aae1fa",
-)
+from src.summary_plot import draw_lines
+
 FONT = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/msyh.ttc"
 
 
@@ -79,6 +71,8 @@ class Plot(FigureCanvasQTAgg):
 
     def reset(self):
         self.figure.clear()
+        self.figure.set_layout_engine("none")
+        self.figure.set_facecolor("#14232f")
         self.series = []
         self._map = None
         self.ax = ax = self.figure.add_subplot()
@@ -118,30 +112,34 @@ class Plot(FigureCanvasQTAgg):
         )
         self.draw_idle()
 
-    def curves(self, series, unit, trend=False):
-        ax = self.reset()
-        self.unit = unit
-        self.series = series
-        self.figure.subplots_adjust(0.092, 0.21, 0.735, 0.92)
-        ax.grid(color="#294050", lw=0.6)
-        ax.set_ylabel(unit, color="#afc6d9", fontsize=9)
-        ax.set_xlabel("OFHC / mm" if trend else "X / mm", color="#afc6d9", fontsize=9)
-        for i, (name, x, y) in enumerate(series):
-            ax.plot(
-                x,
-                y,
-                color=COLORS[i % len(COLORS)],
-                lw=1.7,
-                label=name,
-                marker="o" if trend else None,
-                ms=4,
-            )
-        ax.legend(
-            loc="center left",
-            bbox_to_anchor=(1, 0.5),
-            frameon=False,
-            labelcolor="#c4d7e7",
-            prop=font(),
-            handlelength=1.4,
+    def show_chart(self, chart):
+        self.figure.clear()
+        self.figure.set_facecolor("white")
+        self.ax = self.figure.add_subplot()
+        self._map = None
+        self.unit = chart.ylabel.split()[-1]
+        self.series = [line[:3] for line in chart.series]
+        draw_lines(
+            self.ax,
+            chart.series,
+            chart.ylabel,
+            chart.xlabel,
+            chart.trend,
+            chart.intersections,
         )
+        self.ax.yaxis.label.set_fontsize(10)
+        self.ax.xaxis.label.set_fontsize(10)
+        self.ax.set_ylabel(chart.ylabel.replace(" (remove)", "\n(remove)"))
+        self.ax.tick_params(labelsize=10)
+        for text in self.ax.get_legend().get_texts():
+            text.set_fontsize(9)
+        for i, text in enumerate(self.ax.texts):
+            if text.get_text().startswith("("):
+                text.set_position((8, 10) if i % 2 == 0 else (-52, -18))
+        self.figure.set_layout_engine("tight", pad=0.65)
         self.draw_idle()
+
+    def limits(self):
+        if self.ax.get_autoscalex_on() and self.ax.get_autoscaley_on():
+            return None
+        return self.ax.get_xlim(), self.ax.get_ylim()

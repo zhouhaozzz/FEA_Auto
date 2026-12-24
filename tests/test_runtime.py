@@ -121,7 +121,7 @@ def test_pause_and_quarantine(tmp_path):
     assert Journal(tmp_path).get("bad-thermal")["tries"] == 2
 
 
-def test_stage_isolation(tmp_path, monkeypatch):
+def test_stage_isolation(tmp_path, monkeypatch, factory_profile):
     files = tmp_path / "Files"
     for d in ("Model", "Heatload", "Material"):
         (files / d).mkdir(parents=True)
@@ -191,3 +191,70 @@ def test_duplicate_temperature(tmp_path):
         )
     with pytest.raises(ValueError, match="相同"):
         validate_thermal(case, tmp_path)
+
+
+def test_factory_export_settings(tmp_path, factory_profile, monkeypatch):
+    import xml.etree.ElementTree as ET
+    from studio.solver import ExportFormatError, prepare_export_profile
+    from src.solve_checks import studio_app
+
+    original = factory_profile.read_bytes()
+    env = dict(os.environ)
+    scratch = tmp_path / "tmp"
+    prepare_export_profile(env, scratch)
+    xml = Path(env["APPDATA"]) / "Ansys/v242/en-us/dsPreferences.xml"
+    assert xml.is_relative_to(scratch)
+    assert [item.get("value") for item in ET.parse(xml).getroot()] == [
+        "1",
+        "1",
+        "0",
+        "1",
+    ]
+    assert original == factory_profile.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    for key in ("APPDATA", "USERPROFILE", "STUDIO_EXPORT_PROFILE", "HOME"):
+        monkeypatch.setenv(key, env[key])
+    assert studio_app(dict) == dict(
+        version=242, private_appdata=True, copy_profile=True
+    )
+    monkeypatch.setenv("APPDATA", str(tmp_path / "real"))
+    with pytest.raises(RuntimeError, match="临时配置"):
+        studio_app(dict)
+    with pytest.raises(ExportFormatError, match="AWP_ROOT242"):
+        prepare_export_profile({}, scratch)
+    factory_profile.write_text("<prefs/>")
+    with pytest.raises(ExportFormatError, match="PID_Show_Node_Location"):
+        prepare_export_profile(env, scratch)
+
+
+def test_missing_coordinates_pause_before_retry(tmp_path):
+    from studio.solver import check_columns
+    from studio.optics import table
+
+    good = tmp_path / "五列.txt"
+    good.write_bytes(
+        "节点数\tX位置 (m)\tY位置 (m)\tZ位置 (m)\t温度 (°C)\n1\t0\t0\t0\t30\n2\t1\t0\t0\t31\n3\t2\t0\t0\t32\n".encode(
+            "gbk"
+        )
+    )
+    check_columns(good, "温度场")
+    assert table(good).shape == (3, 5)
+
+    def bad_export(c, s, d, previous, timeout):
+        f = d / "两列.txt"
+        f.write_bytes("节点数\t温度 (°C)\n1\t30.02\n2\t30.03\n".encode("gbk"))
+        check_columns(f, "温度场")
+
+    cases = [dict(key=k, title=k) for k in ("one", "two")]
+    assert run_cases(
+        cases, tmp_path, compute=bad_export, retries=2, limit=101, min_free_gb=0
+    ) == ["failed", "paused"]
+    db = Journal(tmp_path)
+    row = db.get("one-thermal")
+    assert row["tries"] == 1 and "X、Y、Z" in row["detail"]
+    assert (tmp_path / "pause").exists() and (tmp_path / "one/t1/两列.txt").exists()
+    assert db.get("two-thermal")["tries"] == 0
+    assert len(db.rows(current=True)) == 6
+    db.seed(iter([("three-thermal", "three", "thermal")]))
+    assert [r["id"] for r in db.rows(current=True)] == ["three-thermal"]
+    assert len(db.rows()) == 7

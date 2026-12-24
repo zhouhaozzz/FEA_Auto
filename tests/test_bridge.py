@@ -6,7 +6,7 @@ from studio.batch import run_cases
 from studio.journal import Journal
 
 
-def test_mechanical_handoff(tmp_path, monkeypatch):
+def test_mechanical_handoff(tmp_path, monkeypatch, factory_profile):
     files = tmp_path / "Files"
     for name in ["Model", "Heatload", "Material"]:
         (files / name).mkdir(parents=True)

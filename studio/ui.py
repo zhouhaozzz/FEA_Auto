@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import psutil
@@ -54,6 +55,25 @@ from .widgets import (
     show_path,
     stamp,
 )
+
+
+@lru_cache(maxsize=1024)
+def mapping_warning(folder):
+    """Only inspect completed, immutable thermal logs. Keep solver status separate."""
+    try:
+        with (folder / "stage.log").open("rb") as log:
+            for line in log:
+                if b"[Warning]" not in line:
+                    continue
+                message = line.decode("utf8", errors="replace").lower()
+                if any(
+                    s in message
+                    for s in ("源点", "搜索半径", "source point", "search radius")
+                ):
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 class Signals(QObject):
@@ -188,7 +208,7 @@ class Window(QMainWindow):
                     "预览可拖动旋转、滚轮缩放、右键平移、双击复位。已有求解运行时，可勾选“隔离建模”。",
                     "双击模型回到建模页编辑尺寸。求解前请先检查计划。",
                     "此处只显示新版队列，原有计算不会被接管。",
-                    "选择工况查看曲线，Ctrl 多选对比。",
+                    "选中一行查看对应工况的铜管趋势。可单独存图，或按筛选结果保存原版四图。",
                     "双击打开所在目录。建模过程中可点击刷新，查看已经生成的模型。",
                 ][i]
             )
@@ -578,13 +598,44 @@ class Window(QMainWindow):
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         v.addWidget(self.bar)
+        self.notice = label("")
+        self.notice.setWordWrap(True)
+        self.notice.setStyleSheet("color: #ffb581")
+        self.show_log = button("打开日志目录", self.open_notice)
+        self.notice.hide()
+        self.show_log.hide()
+        row(v, self.notice, self.show_log).setStretch(0, 1)
+        self.last_queue_view = None
         self.records = grid(v, ["模型组", "阶段", "状态", "尝试", "详情"])
+        self.records.cellDoubleClicked.connect(self.open_stage)
         v.addWidget(
             label(
-                "重启同一配置即可校验断点并继续。关闭窗口后已启动的独立队列仍可运行。",
+                "双击已启动的阶段打开日志目录。重启同一配置可校验断点并继续。关闭窗口后独立队列仍可运行。",
                 "Note",
             )
         )
+
+    def stage_folder(self, record):
+        key, _, stage = record["id"].rpartition("-")
+        if (
+            stage not in ("thermal", "structure", "optics")
+            or not key.isalnum()
+            or not record["tries"]
+        ):
+            return None
+        path = (self.queue / key / f"{stage[0]}{record['tries']}").resolve()
+        return path if path.is_relative_to(self.queue.resolve()) else None
+
+    def open_stage(self, index, *_):
+        folder = self.stage_folder(self.shown_rows[index])
+        if folder and folder.is_dir():
+            reveal(folder)
+        else:
+            self.msg.setText("该阶段暂无工作目录。")
+
+    def open_notice(self):
+        if self.notice_folder and self.notice_folder.is_dir():
+            reveal(self.notice_folder)
 
     def show_results(self):
         self.results.scope.blockSignals(True)
@@ -613,9 +664,14 @@ class Window(QMainWindow):
             self.q = None
         if self.nav.currentRow() != 3 or not (self.queue / "studio.sqlite3").exists():
             return
-        rows = Journal(self.queue).rows()
+        rows = Journal(self.queue).rows(current=True)
+        paused = (self.queue / "pause").exists()
+        view = (paused, [(r["id"], r["updated"]) for r in rows])
+        if view == self.last_queue_view:
+            return
+        self.last_queue_view = view
         self.pause_btn.setEnabled(
-            any(r["state"] in ("running", "pending") for r in rows)
+            not paused and any(r["state"] in ("running", "pending") for r in rows)
         )
         self.analysis_btn.setEnabled(
             any(r["stage"] == "structure" and r["state"] == "done" for r in rows)
@@ -635,17 +691,50 @@ class Window(QMainWindow):
         done = sum(r["state"] == "done" for r in rows)
         self.bar.setRange(0, max(1, len(rows)))
         self.bar.setValue(done)
-        self.state.setText(
-            f"完成 {done} / {len(rows)} 个阶段    失败 {sum(r['state'] == 'failed' for r in rows)}"
-        )
+        failures = [r for r in rows if r["state"] == "failed"]
+        groups = [r for r in rows if r["stage"] == "optics"]
+        state = f"完成 {sum(r['state'] == 'done' for r in groups)} / {len(groups)} 组    {done} / {len(rows)} 阶段    失败 {len(failures)}"
+        if paused:
+            state += (
+                "    暂停中"
+                if any(r["state"] == "running" for r in rows)
+                else "    已暂停"
+            )
+        self.state.setText(state)
+        warnings = {
+            r["id"]: folder
+            for r in rows
+            if r["stage"] == "thermal"
+            and r["state"] == "done"
+            and (folder := self.stage_folder(r))
+            and mapping_warning(folder)
+        }
+        message = ""
+        self.notice_folder = None
+        if failures:
+            recent = failures[0]
+            message = f"{words.get(recent['stage'], recent['stage'])}失败    {recent['detail']}"
+            self.notice_folder = self.stage_folder(recent)
+        elif warnings:
+            message = f"{len(warnings)} 组有热载荷映射警告。请核对源点覆盖范围和边界插值，详见 stage.log。"
+            self.notice_folder = next(iter(warnings.values()))
+        self.notice.setText(message[:134] + ("…" if len(message) > 134 else ""))
+        self.notice.setToolTip(message)
+        self.notice.setVisible(bool(message))
+        self.show_log.setVisible(bool(self.notice_folder))
+        self.shown_rows = rows
         fill(
             self.records,
             [
                 [
-                    words.get(r[k], r[k])
+                    "载荷映射待复核"
+                    if k == "detail" and r["id"] in warnings
+                    else "已校验并保存"
+                    if k == "detail" and r["state"] == "done"
+                    else words.get(r[k], r[k])
                     for k in ("title", "stage", "state", "tries", "detail")
                 ]
-                for r in rows[:500]
+                for r in rows
             ],
         )
 

@@ -49,6 +49,7 @@ class Record:
     foot: float | None = None
     digest: str = ""
     family: str = ""
+    configuration: str = ""
     checked: bool = False
     clipped: bool = False
     mirror_mm: float | None = None
@@ -134,6 +135,7 @@ def verified(root):
                         file,
                         group=Path(heat["name"]).stem.split("_", 2)[2],
                         family=family + heat["hash"],
+                        configuration=family,
                     )
         except (
             OSError,
@@ -279,7 +281,7 @@ def anomalies(records):
                     ).strip()
 
 
-def export_report(records, dest, scope, png=None, collect=False):
+def export_report(records, dest, scope, png=None, collect=False, pack=False):
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=False)
     (dest / "report_index.json").write_text(
@@ -347,8 +349,9 @@ def export_report(records, dest, scope, png=None, collect=False):
     book.save(dest / "面形统计.xlsx")
     if png:
         (dest / "当前视图.png").write_bytes(png)
-    with ZipFile(dest.with_suffix(".zip"), "x", compression=ZIP_DEFLATED) as bundle:
-        for p in dest.rglob("*"):
-            if p.is_file():
-                bundle.write(p, p.relative_to(dest))
+    if pack:
+        with ZipFile(dest.with_suffix(".zip"), "x", compression=ZIP_DEFLATED) as bundle:
+            for p in dest.rglob("*"):
+                if p.is_file():
+                    bundle.write(p, p.relative_to(dest))
     return dest

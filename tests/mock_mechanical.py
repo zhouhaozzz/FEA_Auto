@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 class App:
     def __init__(self, **kwargs):
-        assert kwargs == dict(version=242, private_appdata=True, copy_profile=False)
+        assert kwargs == dict(version=242, private_appdata=True, copy_profile=True)
 
     def update_globals(self, g):
         for k in (

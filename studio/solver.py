@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
@@ -41,6 +42,21 @@ DEFAULTS = dict(
     skip_first=False,
 )
 LOAD = re.compile(r"^(\d+)_(\d+(?:\.\d+)?nm)_(M\d+)(?: |_)")
+
+
+class ExportFormatError(ValueError):
+    """A deterministic format mismatch. Retrying the same profile won't fix it."""
+
+
+def check_columns(path, result):
+    with path.open("rb") as stream:
+        next(stream, None)
+        row = next(stream, b"").split()
+    if len(row) == 2:
+        raise ExportFormatError(
+            f"{result}只导出了两列，缺少节点 X、Y、Z 坐标。"
+            f"请检查 Mechanical 独立配置的“包含节点位置”设置。现场 {path}"
+        )
 
 
 def kind(model):
@@ -147,6 +163,51 @@ def inputs(case):
     ]
 
 
+def prepare_export_profile(env, scratch):
+    """Seed only factory preferences in the worker's disposable Windows profile."""
+    install = env.get("AWP_ROOT242")
+    if not install:
+        raise ExportFormatError(
+            "未配置 AWP_ROOT242，无法准备 Mechanical 2024 R2 导出设置"
+        )
+    language = Path(install) / "aisol/DesignSpace/DSPages/Language"
+    home = (scratch / "user").resolve()
+    roaming = home / "AppData/Roaming"
+    local = home / "AppData/Local"
+    for folder in (roaming, local, home / "Documents"):
+        folder.mkdir(parents=True, exist_ok=True)
+    settings = {
+        "PID_Show_Node_Location": "1",
+        "PID_Show_Node_Numbers": "1",
+        "PID_Export_Additional_Header": "0",
+        "PID_Export_File_Encoding": "1",
+    }
+    for source in language.glob("*/xml/dsPreferences.xml"):
+        try:
+            prefs = ET.parse(source)
+        except ET.ParseError as exc:
+            raise ExportFormatError(f"Mechanical 导出配置损坏 {source}") from exc
+        for key, value in settings.items():
+            node = prefs.find(f".//*[@PreferenceID='{key}']")
+            if node is None:
+                raise ExportFormatError(f"Mechanical 导出配置缺少 {key}")
+            node.set("value", value)
+        target = roaming / "Ansys/v242" / source.parent.parent.name / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        prefs.write(target, encoding="utf-8", xml_declaration=True)
+    if not (roaming / "Ansys/v242/en-us/dsPreferences.xml").is_file():
+        raise ExportFormatError(
+            "未找到 Mechanical 2024 R2 导出配置，请核对 AWP_ROOT242"
+        )
+    env.update(
+        USERPROFILE=str(home),
+        HOME=str(home),
+        APPDATA=str(roaming),
+        LOCALAPPDATA=str(local),
+        STUDIO_EXPORT_PROFILE=str(home),
+    )
+
+
 def stage_files(case, attempt):
     for source in SOURCE:
         dest = attempt / "src" / source
@@ -210,6 +271,7 @@ def stage_files(case, attempt):
         env["STUDIO_SINGLE_MESH"] = "1"
     if not cfg["skip_first"]:
         env["STUDIO_NUMERIC_FLUX"] = "1"
+    prepare_export_profile(env, attempt / "tmp")
     return env
 
 
@@ -240,6 +302,7 @@ def validate_thermal(case, folder):
         )
         if Path(meta["txt_path"]).name != f.name:
             raise ValueError("温度场文件名错误")
+        check_columns(f, "温度场")
         a = table(f)
         if (
             a.shape[1] != 5
@@ -268,6 +331,7 @@ def validate_structure(case, out):
             f = matches[0]
             if float(f.stem.split("_")[3]) != case["cfg"]["temperature"]:
                 raise ValueError("结构分析温度不符")
+            check_columns(f, "变形场")
             a = table(f)
             if np.ptp(a[:, -1]) == 0:
                 raise ValueError("变形值全部相同")

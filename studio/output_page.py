@@ -141,7 +141,12 @@ class OutputPage(QWidget):
         elif item.category == "求解":
             message = "按队列完成记录列出。分析本机结果时会重新校验断点。请保留原位置以便续算。"
         elif item.category == "后处理":
-            message = "报表和图保存在所选目录内。导出时生成的同名 ZIP 在上一级目录。"
+            if item.path.is_file():
+                message = "已单独保存图片。可复制完整文件路径，或双击打开所在目录。"
+            else:
+                message = "打开目录可查看面形统计表。"
+                if "ZIP" in item.detail:
+                    message += " 同名 ZIP 在上一级目录。"
         else:
             message = "此处保留各次导出。双击一行可直接打开所在目录。"
         self.info.setText((self.warning + " " + message).strip())
