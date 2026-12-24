@@ -53,4 +53,18 @@ def test_mechanical_handoff(tmp_path, monkeypatch):
     assert len(list(root.rglob("*_face.txt"))) == 9
 
     from benchmarks.compare import compare
-    assert len(list(compare(root,root)))==9
+
+    assert len(list(compare(root, root))) == 9
+
+    from studio.results import scan
+
+    assert len(scan(root)) == 9
+    orphan = root / "old/s2/out/Deformation_all"
+    orphan.mkdir(parents=True)
+    (orphan / "001_M4_50nm_30.0_0.22_path.txt").write_text("bad")
+    rows = scan(root)
+    assert len(rows) == 9 and all(r.metrics for r in rows)
+    rows[0].file.write_text("corrupt")
+    current = scan(root)
+    assert sum(bool(r.metrics) for r in current) == 6
+    assert sum(bool(r.issue) for r in current) == 1

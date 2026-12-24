@@ -28,7 +28,7 @@ def metrics(x, y):
     )
 
 
-def analyze(path, foot_mm=None, length_mm=None):
+def profile(path, foot_mm=None, length_mm=None):
     a = table(path)
     x, y = a[:, 0], a[:, 4]
     if not np.all(np.diff(x) > 0):
@@ -60,20 +60,30 @@ def analyze(path, foot_mm=None, length_mm=None):
     )
     h, s = metrics(x, y)
     h2, s2 = metrics(x, residual)
-    return dict(
-        file=Path(path).stem,
-        height_nm=h,
-        slope_nrad=s,
-        legacy_PV_nm=float(y.max() * 1e9),
-        detrended_nm=h2,
-        detrended_nrad=s2,
-        radius_km=radius,
-        full_height_nm=full[0],
-        full_slope_nrad=full[1],
-        rotation_urad=float(np.arctan(k) * 1e6),
-        footprint_mm=float(np.ptp(x) * 1000),
-        PV_nm=float(np.ptp(y) * 1e9),
+    return (
+        dict(
+            file=Path(path).stem,
+            height_nm=h,
+            slope_nrad=s,
+            legacy_PV_nm=float(y.max() * 1e9),
+            detrended_nm=h2,
+            detrended_nrad=s2,
+            radius_km=radius,
+            full_height_nm=full[0],
+            full_slope_nrad=full[1],
+            rotation_urad=float(np.arctan(k) * 1e6),
+            footprint_mm=float(np.ptp(x) * 1000),
+            mirror_mm=float(length * 1000),
+            PV_nm=float(np.ptp(y) * 1e9),
+        ),
+        (x - 0.5 * (a[-1, 0] + a[0, 0])) * 1000,
+        y * 1e9,
+        residual * 1e9,
     )
+
+
+def analyze(path, foot_mm=None, length_mm=None):
+    return profile(path, foot_mm, length_mm)[0]
 
 
 def report(paths, output, beams=None, span=6, label=None, length_mm=None):

@@ -37,10 +37,11 @@ def test_timeout_tree(tmp_path):
             )
         pid = int((tmp_path / "pid").read_text())
         for _ in range(20):
-            if (
-                not psutil.pid_exists(pid)
-                or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
-            ):
+            try:
+                if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                    break
+            except psutil.NoSuchProcess:
+                # It may exit between opening the PID and querying its status.
                 break
             time.sleep(0.15)
         else:

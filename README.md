@@ -1,6 +1,10 @@
 # FEA Studio 2.0 α
 
-反射镜功率密度、热结构任务调度与面形评估。开发分支为 **studio-v2**。Qt 工作台可离线使用，Mechanical 2024 R2 接口待实机验收。
+**只转换功率密度时双击 PowerDensity.cmd。** 需要参数化建模、求解或后处理时双击 Studio.cmd。两个入口共用同一套转换代码。打开软件不会启动 ANSYS 或 MATLAB。
+
+![独立功率密度转换器，使用合成参数演示](docs/converter.png)
+
+开发分支为 **studio-v2**。转换器和结果分析可以离线使用。真实三维建模、Mechanical 2024 R2 求解及性能仍待实机验收。
 
 ## 在 Windows 上启动
 
@@ -14,13 +18,32 @@ py -3.10 -m venv .venv
 
 已准备好环境的本地开发副本可直接双击 Studio.cmd。启动只显示桌面工作台。普通副本使用仓库下的 Files 和 runtime。若父目录含 validation_data/Files，则使用该验证副本和相邻 runtime。可在首页切换输入目录。
 
-| 页面 | 使用方法 |
-| --- | --- |
-| 项目与求解 | 选择含 Model、Material、Heatload 的 Files 目录，选反射镜并检查计划。检查过程不调用 ANSYS。 |
-| 功率密度 | 打开 Excel，选 2σ、4σ 或 6σ，核对现有热载荷，或导出新目录并切换工作台输入。 |
-| 截面预估 | 输入矩形截面尺寸、冷却长度，再选三列 TXT，显示温升和竖向位移。 |
-| 面形分析 | 选择全长或 Excel 分组，选择含 *_path.txt 的单镜目录，导出带筛选功能的 Excel。 |
-| 任务监控 | 查看最近 500 个阶段、累计状态和试次数，阶段结束后可暂停。重新提交同配置会检查断点。 |
+## 功率密度转换
+
+- **Excel 批量转换** 支持拖入 .xlsx。打开时显示模板预览，请先确认文件名。点一行看光斑，双击带入手动输入。批量时默认转换全部，可以切到“仅选中行”，按 Ctrl 或 Shift 多选。
+- **手动输入** 填写分组、波长、两个方向的 σ、功率和文件序号。手填功率保留输入精度，Excel 功率按原版舍入。
+- **已有分布 TXT / CSV** 接收 X、Y、功率密度三列，支持逗号、分号、空白字符分隔和 X、Y 开头的表头。导入时尝试识别单位，缺失时默认 mm 和 W/mm²，转换前请核对。支持 m、cm、mm、µm 及 W/m²、W/cm²、W/mm²、mW/mm²。可交换坐标轴，保留完整矩形网格的采样值。缺点、重复点或负密度会报错。
+- **输出** 可以选择 ANSYS 无表头三列 TXT、原版分目录 TXT 或带单位表头的 CSV。三者都附带 PNG。每次转换都新建一个目录。扁平 TXT 文件名如 001_50nm_M1 SASE_100k.txt，原版分目录示例为 M1 SASE/100k/001_50nm_M1 SASE_100k.txt。
+- **查看或计算** 图中悬停看数值、滚轮缩放、双击复位。等比例坐标用于核对实际长宽比。PNG 两轴独立缩放，带真实刻度。导出后可直接打开输出。工作台中点击“用于求解”才会切换载荷，要求 ANSYS 模式和可识别的镜号、波长文件名。
+
+## 参数化建模与求解
+
+![参数化建模与扫描队列](docs/models.png)
+
+1. 选择 IN 1、INGA 1 或 INGA 3。可以读取原版 parameters_modeling.txt，从 PMDB 文件名还原参数，或双击求解页的模型。右侧是尺寸示意图，实际几何由 Geometry 目录中的 CAD 脚本生成。
+2. 以毫米填初值。扫描时再填终值和步长，多个参数按笛卡尔积组合。光学面留空时随镜长减 20 mm、镜宽减 2 mm。保存 TXT 会换回米。点击“加入队列”自动去重，重开工作台会恢复队列。清空列表不删 PMDB。
+3. “开始建模”把同名已有文件复制到独立批次，仅缺失模型会调用 ANSYS Geometry。每项有独立临时目录、日志与校验记录。全部成功后点“转到求解”。如果有其他 ANSYS 会话，新 CAD 和求解启动会被拦截。
+4. 项目页可以切换 Files 根目录和热载荷目录。按镜号检查模型、载荷数、冷却条件与网格。可多选模型并勾选“仅求解选中行”。检查计划不消耗许可证。确认无误后再启动求解。任务监控显示最近 500 个阶段，可在阶段结束后暂停。
+
+## 数据后处理
+
+![三波长面形对比，使用合成路径演示](docs/results.png)
+
+- 在“任务监控”中点“分析已完成结果”，或拖入已有结果根目录。自动递归查找 *_path.txt。新版队列只读取上游热分析和结构结果均通过清单校验的任务。无需先整理文件或导出 Excel。
+- 默认全长，逐条读取实际镜长。切换 2σ、4σ、6σ 后明确选择光斑参数组，可另选 Excel。没有组信息的历史路径需要人工确认频率。路径完整性及大于镜长的截取范围都应复核。
+- 按镜号、波长、水温、铜管长度筛选。点表头排序，按 Ctrl 多选，最多同时显示六条曲线。“同长度对比”叠加不同波长，“铜管长度趋势”显示筛选范围内同镜号、镜长和水温的序列。可切换高度、斜率、PV、去二次和半径。
+- “仅待复核”定位缺损、重复条件及局部突变。每个可比序列需要至少四个不同长度才能做突变检查。“样本少”表示无法做这一项检查。
+- “导出报表与图”包括当前筛选的全部行、复核清单、当前曲线 PNG（有曲线时）与 ZIP。可选附带原始路径和配对面数据。报表含本机路径，仅供本地使用。不会删除原缓存或自动重算。
 
 ## 十分钟内可完成的离线示例
 
@@ -30,7 +53,8 @@ py -3.10 -m venv .venv
 $py = '.\.venv\Scripts\python.exe'
 & $py -m studio flux runtime/demo --excel examples/beams.xlsx --span 6
 & $py -m studio audit runtime/audit.csv --excel examples/beams.xlsx --folder runtime/demo
-& $py -m studio screen 'runtime/demo/001_10nm_M1 DEMO_1k.txt' runtime/example.npz --section examples/section.json
+& $py examples/create_results.py
+& $py -m studio optics runtime/demo_results.xlsx --folder runtime/demo_results
 & $py -m benchmarks.sweep
 & $py -m pip install pytest
 & $py -m pytest -q
@@ -55,11 +79,13 @@ $py = '.\.venv\Scripts\python.exe'
 
 准备自己的 Files/Model/*.pmdb、Files/Heatload/*.txt 和 Files/Material/SYS.engd。几何参数编码与原项目一致，热载荷示例为 001_50nm_M1 SASE_100k.txt。每条计划指定一组温度与对流参数。INGA 3 要求正的侧面对流系数。默认一进程、每次一个热载荷。仅在验证小样时按需开启分组。网格复用与单次划分是两个独立选项，默认均关闭。
 
-Geometry/ 和 src/simple_framework/ 保留参数化建模及原有 Tk 工作流。旧工作流可从仓库根目录运行 python src/simple_framework/gui.py。旧工作流会使用当前仓库的 Files、out、参数文件及实际许可证，受保护的调度、审计、断点语义只适用于 Studio 新入口。请勿并行启动两套求解流程。
+工作台已接入 Geometry/ 参数化脚本。src/simple_framework/ 另外保留原有 Tk 工作流。旧工作流可从仓库根目录运行 python src/simple_framework/gui.py。旧工作流会使用当前仓库的 Files、out、参数文件及实际许可证，受保护的调度、审计、断点语义只适用于 Studio 新入口。请勿并行启动两套求解流程。
+
+二维截面试验只保留为命令行工具 python -m studio screen 和基准代码。详见 [性能数据与适用范围](docs/validation.md)。
 
 ## English quick start
 
-FEA Studio is a Windows desktop and CLI toolkit for mirror heat loads, thermal-to-structural job orchestration and optical surface metrics. Use Python 3.10, install requirements.txt, then run python -m studio gui. The synthetic Excel example, audits, 2D screening and offline tests run without Mechanical or MATLAB. See the commands above. For licensed Mechanical runs, install requirements-ansys.txt separately. Start with a single validated model. The grouped solver is experimental. The 2D benchmark does not measure 3D Mechanical throughput.
+FEA Studio is a Windows desktop and CLI toolkit for mirror heat loads, thermal-to-structural job orchestration and optical surface metrics. Use Python 3.10, install requirements.txt, then run python -m studio gui. Run python -m studio convert for the standalone heat-map converter. Excel, manual input, unit conversion and post-processing run without Mechanical or MATLAB. See the commands above. For licensed Mechanical runs, install requirements-ansys.txt separately. Start with a single validated model. The grouped solver is experimental. The 2D benchmark does not measure 3D Mechanical throughput.
 
 ## 发布范围
 

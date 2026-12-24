@@ -46,6 +46,8 @@ class Beam:
             * np.exp(-0.5 * y[:, None] ** 2)
             * np.exp(-0.5 * x**2)
         )
+        if not np.isfinite(val).all() or val.max() <= 0:
+            raise ValueError("数值超出范围，请检查功率与光斑尺寸")
         return x * self.sx, y * self.sy, val
 
 
@@ -96,55 +98,184 @@ def integrate(grid):
     return float(np.trapezoid(np.trapezoid(z, y, axis=0), x))
 
 
-def pixels(z):
-    # Low-to-high palette shared by the export and desktop view.
-    colors = np.array(
-        [
-            [13, 24, 52],
-            [35, 73, 146],
-            [12, 156, 178],
-            [102, 215, 164],
-            [252, 221, 99],
-            [255, 124, 79],
-        ]
+def pixels(z, peak=None):
+    from matplotlib import colormaps
+
+    return colormaps["inferno"](
+        np.clip(z / (z.max() if peak is None else peak), 0, 1), bytes=True
+    )[..., :3]
+
+
+def write_grid(file, g, caption, csv_output=False):
+    """Serialise in MATLAB column order. Input units are mm and W/mm²."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    x, y, z = g
+    xs = [f"{v:.15g}," for v in x]
+    ys = [f"{v:.15g}," for v in y]
+    with file.open("x", encoding="ascii", newline="\n") as fp:
+        if csv_output:
+            fp.write("X_mm,Y_mm,PowerDensity_Wpermm2\n")
+        for prefix, values in zip(xs, z.T):
+            fp.writelines(f"{prefix}{yy}{v:.15g}\n" for yy, v in zip(ys, values))
+    chart_height = 300
+    top = 80
+    image_height = top + chart_height + 68
+    img = Image.new("RGB", (1200, image_height), "#101e2c")
+    draw = ImageDraw.Draw(img)
+    import os
+
+    font_path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/msyh.ttc"
+    font = (
+        ImageFont.truetype(str(font_path), 17)
+        if font_path.is_file()
+        else ImageFont.load_default(size=16)
     )
-    level = np.clip(z / z.max(), 0, 1) * (len(colors) - 1)
-    return np.stack(
-        [np.interp(level, np.arange(len(colors)), c) for c in colors.T], axis=-1
-    ).astype("uint8")
+
+    def put(pos, text, anchor="la"):
+        draw.text(
+            pos,
+            text if font_path.is_file() else text.replace("²", "^2"),
+            fill="#e8f3ff",
+            font=font,
+            anchor=anchor,
+        )
+
+    put((24, 9), caption)
+    put(
+        (1170, 9),
+        f"Peak  {z.max():.6g} W/mm²     Integral  {integrate(g):.7g} W",
+        "ra",
+    )
+    # Resample for display only, including non-uniform grids. Positive Y is up.
+    col = np.linspace(x[0], x[-1], 960)
+    row = np.linspace(y[0], y[-1], chart_height)
+    sample = np.array([np.interp(col, x, r) for r in z])
+    sample = np.array([np.interp(row, y, r) for r in sample.T]).T
+    img.paste(Image.fromarray(pixels(sample[::-1], z.max())), (92, top))
+    img.paste(
+        Image.fromarray(pixels(np.linspace(1, 0, chart_height)[:, None])).resize(
+            (20, chart_height)
+        ),
+        (1074, top),
+    )
+    for t in np.linspace(0, 1, 5):
+        put(
+            (92 + t * 960, top + chart_height + 16),
+            f"{x[0] + t * (x[-1] - x[0]):.5g}",
+            "ma",
+        )
+        put((78, top + chart_height * t), f"{y[-1] - t * (y[-1] - y[0]):.4g}", "rm")
+        put((1102, top + chart_height * t), f"{z.max() * (1 - t):.4g}", "lm")
+    put((572, top + chart_height + 42), "X / mm", "ma")
+    put((16, top - 40), "Y / mm")
+    put((530, top - 40), "Axes scaled independently", "ma")
+    put((1074, top - 40), "W/mm²")
+    img.save(file.with_suffix(".png"))
 
 
-def export(beams, dest, span=6):
-    from PIL import Image, ImageDraw
-
+def export(beams, dest, span=6, grouped=False, csv_output=False):
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=False)
     summary = []
     for b in beams:
-        x, y, z = g = b.grid(span)
-        file = dest / b.filename
-        # Matlab (:) traverses y first. Serialize once per distinct coordinate.
-        xs = [f"{v:.15g}," for v in x]
-        ys = [f"{v:.15g}," for v in y]
-        with file.open("x", encoding="ascii", newline="\n") as fp:
-            for prefix, row in zip(xs, z.T):
-                fp.writelines(f"{prefix}{yy}{v:.15g}\n" for yy, v in zip(ys, row))
-        img = Image.new("RGB", (1040, 265), "#0e1831")
-        img.paste(Image.fromarray(pixels(z)).resize((1000, 200)), (20, 30))
-        draw = ImageDraw.Draw(img)
-        draw.text(
-            (20, 8),
-            f"{b.nm:g} nm    {b.watts:g} W    peak sample {z.max():.6g} W/mm^2",
-            fill="white",
+        grid = b.grid(span)
+        folder = dest.joinpath(*b.label.rsplit("_", 1)) if grouped else dest
+        folder.mkdir(exist_ok=True, parents=True)
+        file = folder / b.filename
+        if csv_output:
+            file = file.with_suffix(".csv")
+        write_grid(
+            file,
+            grid,
+            f"{b.label[:25]}    {b.nm:g} nm    {b.watts:g} W    {span} sigma    {len(grid[0])} x {len(grid[1])}",
+            csv_output,
         )
-        draw.text(
-            (20, 238),
-            f"X: {x[0]:g} ... {x[-1]:g} mm      Y: {y[0]:g} ... {y[-1]:g} mm      integrated {integrate(g):.7g} W",
-            fill="white",
+        summary.append(
+            [
+                str(file.relative_to(dest)),
+                b.watts,
+                integrate(grid),
+                float(grid[2].max()),
+            ]
         )
-        img.save(file.with_suffix(".png"))
-        summary.append([b.filename, b.watts, integrate(g), float(z.max())])
     return summary
+
+
+def header_units(path):
+    """Recognise common X,Y,q unit headers. No unit inference from magnitudes."""
+    with Path(path).open("r", encoding="utf-8-sig") as stream:
+        line = next(
+            (s for s in stream if s.strip() and not s.lstrip().startswith("#")), ""
+        )
+    parts = (
+        re.split("[,;]", line.strip()) if "," in line or ";" in line else line.split()
+    )
+    if len(parts) != 3:
+        return None, None
+
+    def normal(text):
+        return re.sub(
+            r"[\[\]()_ ^]", "", text.lower().replace("²", "2").replace("μ", "µ")
+        )
+
+    a, b, c = map(normal, parts)
+    if not a.startswith("x") or not b.startswith("y"):
+        return None, None
+    units = {"mm": "mm", "m": "m", "cm": "cm", "um": "µm", "µm": "µm"}
+    x, y = units.get(a[1:]), units.get(b[1:])
+    if x != y:
+        raise ValueError("X 与 Y 坐标单位不一致，请先统一坐标单位")
+    for u in ["mW/mm²", "W/mm²", "W/m²", "W/cm²"]:
+        if c.replace("per", "/").endswith(normal(u)):
+            return x, u
+    return x, None
+
+
+def import_grid(path, length="mm", density="W/mm²", transpose=False):
+    """Read a full rectangular X,Y,q map. No implicit fit or power scaling."""
+    with Path(path).open("r", encoding="utf-8-sig") as fp:
+        first = next(
+            (s for s in fp if s.strip() and not s.lstrip().startswith("#")), ""
+        )
+        sep = "," if "," in first else ";" if ";" in first else None
+        parts = first.strip().split(sep)
+        if len(parts) != 3:
+            raise ValueError("需要三列 X、Y、功率密度，可用逗号、分号或空格分隔")
+        try:
+            [float(v) for v in parts]
+        except ValueError:
+            if not (
+                parts[0].strip().lower().startswith("x")
+                and parts[1].strip().lower().startswith("y")
+            ):
+                raise ValueError("首行应为数值，或以 X、Y 开头的列名") from None
+        else:
+            fp.seek(0)
+        raw = np.loadtxt(fp, delimiter=sep, ndmin=2)
+    if (
+        raw.shape[1] != 3
+        or not np.isfinite(raw).all()
+        or raw[:, 2].min() < 0
+        or raw[:, 2].max() <= 0
+    ):
+        raise ValueError("功率密度必须非负且至少有一个正值，坐标须为有效数字")
+    raw[:, :2] *= {"mm": 1, "m": 1000, "µm": 0.001, "cm": 10}[length]
+    raw[:, 2] *= {"W/mm²": 1, "W/m²": 1e-6, "W/cm²": 0.01, "mW/mm²": 0.001}[density]
+    if not np.isfinite(raw).all() or raw[:, 2].max() <= 0:
+        raise ValueError("换算后数值超出范围，请检查输入数据")
+    x, i = np.unique(raw[:, int(transpose)], return_inverse=True)
+    y, j = np.unique(raw[:, int(not transpose)], return_inverse=True)
+    if (
+        len(x) < 2
+        or len(y) < 2
+        or len(x) * len(y) != len(raw)
+        or len(np.unique(j * len(x) + i)) != len(raw)
+    ):
+        raise ValueError("网格缺点或坐标重复，请提供完整的矩形网格")
+    z = np.empty((len(y), len(x)))
+    z[j, i] = raw[:, 2]
+    return x, y, z
 
 
 def read_grid(path):

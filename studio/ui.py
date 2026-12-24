@@ -5,218 +5,56 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
-from functools import partial
 from pathlib import Path
 
-import numpy as np
 import psutil
 from PySide6.QtCore import (
     QObject,
-    QPointF,
-    QRectF,
     QRunnable,
-    Qt,
     QThreadPool,
     QTimer,
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
-    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
     QListWidget,
     QMainWindow,
     QMessageBox,
     QProgressBar,
-    QPushButton,
     QSpinBox,
     QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from .__main__ import DATA, LOCAL, ROOT, RUNTIME, busy
-from .flux import audit, export, integrate, pixels, workbook
+from .converter import Converter
 from .journal import Journal, atomic
-from .optics import report
-from .screen import Screen, Section
-from .solver import plan
-
-STYLE = """
-QWidget {background:#101821;color:#e8eff6;font:14px "Microsoft YaHei UI"}
-QFrame#Panel,QWidget#Panel {background:#17232f;border:1px solid #283949;border-radius:10px}
-QLabel{background:transparent;border:none}
-QLabel#Brand{font:700 22px "Segoe UI";color:#eaf6ff}
-QLabel#Title{font-size:25px;font-weight:700}
-QLabel#Note{color:#92a9bf;font-size:13px}
-QLabel#Value{font:600 24px "Segoe UI";color:#58dacb}
-QLabel#Tag{color:#65d7cf;font:600 12px "Segoe UI";letter-spacing:2px}
-QPushButton,QComboBox,QSpinBox,QDoubleSpinBox{background:#203344;border:1px solid #345067;border-radius:6px;padding:8px 13px}
-QPushButton:hover{background:#2d495e}
-QPushButton#accent{background:#48d6bc;border:1px solid #48d6bc;color:#0b2729;font-weight:700}
-QPushButton#accent:hover{background:#7ae9d7}
-QPushButton:disabled{color:#788997;background:#203344}
-QListWidget{background:transparent;border:none;outline:0}
-QListWidget::item{padding:13px 11px;border-radius:6px;color:#a3b9cc;margin:3px 0}
-QListWidget::item:selected{background:#16413f;color:#73efda;font-weight:600}
-QTableWidget{background:#14202b;alternate-background-color:#162531;border:1px solid #283949;border-radius:7px;selection-background-color:#205057;selection-color:#e6fff9;outline:0}
-QHeaderView::section{background:#203040;color:#a7bdd2;padding:9px;border:none;font-size:13px}
-QTableCornerButton::section{background:#203040;border:none}
-QScrollBar:vertical {background:#13202b;width:10px}
-QScrollBar::handle:vertical {background:#375163;min-height:20px;border-radius:4px}
-QProgressBar{border:0;background:#26394a;height:10px;border-radius:5px}
-QProgressBar::chunk{background:#46cdb7;border-radius:5px}
-QToolTip {color:#152b36;background:#e5f9f4}
-"""
-
-
-def label(text, style=""):
-    v = QLabel(text)
-    v.setObjectName(style)
-    v.setTextFormat(Qt.PlainText)
-    return v
-
-
-def button(title, fn, accent=False):
-    b = QPushButton(title)
-    b.setCursor(Qt.PointingHandCursor)
-    if accent:
-        b.setObjectName("accent")
-    b.clicked.connect(lambda: fn())
-    return b
-
-
-def row(layout, *widgets):
-    bar = QHBoxLayout()
-    for w in widgets:
-        if w is None:
-            bar.addStretch()
-        else:
-            bar.addWidget(w)
-    layout.addLayout(bar)
-    return bar
-
-
-def combo(values):
-    c = QComboBox()
-    c.addItems(values)
-    return c
-
-
-def grid(layout, names):
-    t = QTableWidget(0, len(names))
-    t.setHorizontalHeaderLabels(names)
-    t.verticalHeader().hide()
-    t.verticalHeader().setDefaultSectionSize(38)
-    t.setSelectionBehavior(QAbstractItemView.SelectRows)
-    t.setSelectionMode(QAbstractItemView.SingleSelection)
-    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    t.setWordWrap(False)
-    t.setShowGrid(False)
-    t.setAlternatingRowColors(True)
-    t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-    t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
-    t.setColumnWidth(0, 302)
-    layout.addWidget(t, 1)
-    return t
-
-
-def fill(t, rows):
-    t.setRowCount(len(rows))
-    for i, values in enumerate(rows):
-        for j, v in enumerate(values):
-            text = f"{v:.6g}" if isinstance(v, float) else str(v)
-            item = QTableWidgetItem(text)
-            item.setToolTip(text)
-            if j:
-                item.setTextAlignment(Qt.AlignCenter)
-            if text in ["不一致", "failed", "invalid"]:
-                item.setForeground(QColor("#ffad80"))
-            if text in ["通过", "done", "running"]:
-                item.setForeground(QColor("#54dcc2"))
-            t.setItem(i, j, item)
-
-
-def stamp():
-    return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-
-
-class Chart(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.setMinimumHeight(205)
-        self.lines = []
-        self.bitmap = None
-
-    def heat(self, g):
-        x, y, z = g
-        rgb = np.ascontiguousarray(pixels(z))
-        self.bitmap = QImage(
-            rgb.data, len(x), len(y), rgb.strides[0], QImage.Format_RGB888
-        ).copy()
-        self.caption = f"X   ±{x[-1]:.4g} mm       Y   ±{y[-1]:.4g} mm       采样峰值   {z.max():.5g} W/mm²       网格积分   {integrate(g):.6g} W"
-        self.update()
-
-    def plot(self, lines, caption):
-        self.lines = lines
-        self.caption = caption
-        self.bitmap = None
-        self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        p.setPen(QPen(QColor("#2b4154")))
-        p.setBrush(QColor("#14232f"))
-        p.drawRoundedRect(1, 1, w - 2, h - 2, 10, 10)
-        p.setPen(QColor("#b8cddd"))
-        p.drawText(20, 27, getattr(self, "caption", "选择数据以预览"))
-        rect = QRectF(20, 44, w - 40, h - 62)
-        if self.bitmap is not None:
-            p.setRenderHint(QPainter.SmoothPixmapTransform)
-            p.drawImage(rect, self.bitmap)
-        elif self.lines:
-            rect.adjust(72, 7, -15, -20)
-            lo = min(float(min(y)) for x, y in self.lines)
-            hi = max(float(max(y)) for x, y in self.lines)
-            span = max(hi - lo, 1e-14)
-            for k in range(5):
-                y = rect.top() + k * rect.height() / 4
-                p.setPen(QColor("#293e51"))
-                p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-                p.setPen(QColor("#90aabe"))
-                p.drawText(13, int(y) + 4, f"{hi - k * span / 4:.4g}")
-            for (x, y), color in zip(self.lines, ["#4fdfc6", "#f7bd62"]):
-                path = QPainterPath()
-                for i, (a, b) in enumerate(zip(x, y)):
-                    point = QPointF(
-                        rect.left() + rect.width() * (a - x[0]) / (x[-1] - x[0]),
-                        rect.bottom() - (b - lo) / span * rect.height(),
-                    )
-                    if i == 0:
-                        path.moveTo(point)
-                    else:
-                        path.lineTo(point)
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(color), 2.4))
-                p.drawPath(path)
-            p.setPen(QColor("#90aabe"))
-            p.drawText(90, h - 12, f"{x[0]:g} mm")
-            p.drawText(w - 90, h - 12, f"{x[-1]:g} mm")
-        p.end()
+from .solver import DEFAULTS, LOAD, kind, plan
+from .widgets import (
+    STYLE,
+    button,
+    combo,
+    fill,
+    grid,
+    label,
+    path_label,
+    row,
+    show_path,
+    stamp,
+)
 
 
 class Signals(QObject):
@@ -239,7 +77,7 @@ class Job(QRunnable):
 
 
 class Window(QMainWindow):
-    def __init__(self):
+    def __init__(self, standalone=False):
         super().__init__()
         # Headless previews on Windows may start with an empty font catalogue.
         from PySide6.QtGui import QFontDatabase
@@ -257,7 +95,8 @@ class Window(QMainWindow):
                 )
         self.setWindowTitle("FEA Studio   /   反射镜热结构分析")
         self.setStyleSheet(STYLE)
-        self.resize(1280, 806)
+        self.resize(1040 if standalone else 1280, 800)
+        self.standalone = standalone
         self.files = DATA
         self.runtime = RUNTIME
         self.runtime.mkdir(exist_ok=True, parents=True)
@@ -282,11 +121,11 @@ class Window(QMainWindow):
         nav = self.nav = QListWidget()
         nav.addItems(
             [
-                "01    项目与求解",
-                "02    功率密度",
-                "03    截面预估",
-                "04    面形分析",
-                "05    任务监控",
+                "01    功率密度转换",
+                "02    参数化建模",
+                "03    项目与求解",
+                "04    任务监控",
+                "05    数据后处理",
             ]
         )
         sidebar.addWidget(nav, 1)
@@ -307,12 +146,30 @@ class Window(QMainWindow):
         self.msg.setWordWrap(True)
         right.addWidget(self.msg)
         outer.addLayout(right, 1)
+        template = LOCAL / "legacy_snapshot/matlab/package/参数模板.xlsx"
+        if not template.exists():
+            template = ROOT / "examples/beams.xlsx"
+        v = self.page("FEA_CAL    /    HEAT FLUX", "功率密度分布转换")
+        self.converter = Converter(self, template, standalone)
+        v.addWidget(self.converter, 1)
+        if standalone:
+            self.setWindowTitle("功率密度分布转换器  ·  FEA_Cal")
+            if self.beams:
+                self.msg.setText(
+                    "拖入 Excel、TXT 或 CSV。双击 Excel 中的工况可带入手动输入。"
+                )
+            side.hide()
+            return
+        from .model_page import ModelPage
+        from .results_page import ResultsPage
+
+        self.models = ModelPage(self)
+        self.page("GEOMETRY    /    PMDB", "参数化建模").addWidget(self.models, 1)
         self.home()
-        self.flux()
-        self.screen()
-        self.optics()
         self.monitor()
-        nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.results = ResultsPage(self, LOCAL / "validation_data/results")
+        self.page("RESULTS    /    OPTICS", "数据后处理").addWidget(self.results, 1)
+        nav.currentRowChanged.connect(self.navigate)
         nav.setCurrentRow(0)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -321,26 +178,58 @@ class Window(QMainWindow):
         self.overview()
         if busy():
             self.msg.setText(
-                "检测到现有 ANSYS 任务，已保护原计算。可使用离线分析及计划检查。"
+                "检测到已运行的 ANSYS，建模与求解受保护。可以转换、编辑模型和分析已有结果。"
             )
-        template = LOCAL / "legacy_snapshot/matlab/package/参数模板.xlsx"
-        self.template(template if template.exists() else ROOT / "examples/beams.xlsx")
+
+    def navigate(self, i):
+        self.stack.setCurrentIndex(i)
+        if not self.job:
+            self.msg.setText(
+                [
+                    "可直接拖入文件。双击 Excel 工况可带入手动输入，导出不会自动启动求解。",
+                    "可读取原版参数或按 PMDB 文件名还原尺寸，建模队列自动保存。",
+                    "双击模型回到建模页编辑尺寸。求解前请先检查计划。",
+                    "此处只显示新版队列，原有计算不会被接管。",
+                    "选择工况查看曲线，Ctrl 多选对比。",
+                ][i]
+            )
+        if i == 4 and not self.results.loaded:
+            self.results.reload()
+        if i == 3:
+            self.refresh()
+
+    def set_heat(self, path):
+        self.heatdir = path
+        self.selector()
+        self.only_selection.setChecked(False)
+        self.match.setChecked(True)
+        self.overview()
+        self.nav.setCurrentRow(2)
+        self.msg.setText("已选择新载荷，请检查匹配工况。尚未启动求解。")
+
+    def closeEvent(self, event):
+        if self.job:
+            self.msg.setText("后台任务仍在执行，请等待完成后关闭。")
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def page(self, tag, title):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 5, 0, 0)
-        v.setSpacing(14)
+        v.setSpacing(10)
         v.addWidget(label(tag, "Tag"))
         v.addWidget(label(title, "Title"))
         self.stack.addWidget(w)
         return v
 
-    def async_job(self, fn, done):
+    def async_job(self, fn, done, cleanup=None):
         if self.job:
             self.msg.setText("正在处理上一个操作")
             return
         self.msg.setText("正在处理…")
+        self.cleanup = cleanup
         self.job = Job(fn)
         self.done = done
         self.job.signals.result.connect(self.finish)
@@ -348,11 +237,21 @@ class Window(QMainWindow):
 
     def finish(self, value, error):
         self.job = None
+        if self.cleanup:
+            self.cleanup()
         if error:
             self.msg.setText(error)
             return
         self.msg.setText("处理完成")
         self.done(value)
+        if (
+            not self.standalone
+            and self.nav.currentRow() == 4
+            and not self.results.loaded
+            and self.results.scope.currentIndex() == 0
+            and not self.job
+        ):
+            self.results.reload()
 
     def folder(self, title, default):
         p = QFileDialog.getExistingDirectory(self, title, str(default))
@@ -373,24 +272,35 @@ class Window(QMainWindow):
             col.addWidget(val)
             cards.addWidget(card)
         v.addLayout(cards)
-        self.where = label("", "Note")
+        self.where = path_label()
         v.addWidget(self.where)
         self.mirror = combo([])
         self.mirror.currentIndexChanged.connect(self.overview)
+        self.match = QCheckBox("只列有载荷的模型")
+        self.match.toggled.connect(self.overview)
+        self.advanced = {
+            k: DEFAULTS[k] for k in ("face_mm", "body_mm", "cu_mm", "inga_mm")
+        }
+        self.controls = {"timeout": 3600, "retries": 2}
         row(
             v,
             self.mirror,
+            self.match,
             button("选择 Files 目录", self.choose_files),
             button("切换热载荷目录", self.choose_heat),
             None,
             button("检查计划", self.preview),
         )
         self.catalog = grid(
-            v, ["几何模型", "长度 / mm", "厚度 / mm", "铜管长度 / mm", "载荷数"]
+            v, ["镜号", "结构", "镜长 mm", "镜宽 mm", "镜厚 mm", "铜管 mm", "载荷数"]
         )
+        self.catalog.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.catalog.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.catalog.cellDoubleClicked.connect(self.edit_design)
+        self.only_selection = QCheckBox("仅求解选中行")
         self.workers = QSpinBox()
         self.workers.setRange(1, 32)
-        self.workers.valueChanged.connect(self.overview)
+        self.workers.valueChanged.connect(lambda n: self.totals[3].setText(str(n)))
         self.temp = QDoubleSpinBox()
         self.temp.setRange(-273, 500)
         self.temp.setDecimals(1)
@@ -414,8 +324,51 @@ class Window(QMainWindow):
         )
         self.group = QCheckBox("实验性多载荷网格复用")
         self.skip = QCheckBox("兼容旧版跳过首行")
-        row(v, self.group, self.skip, None, button("启动独立求解", self.start, True))
+        row(
+            v,
+            self.only_selection,
+            self.group,
+            self.skip,
+            None,
+            button("网格与恢复", self.options),
+            button("启动独立求解", self.start, True),
+        )
         self.selector()
+
+    def edit_design(self, i, *_):
+        self.nav.setCurrentRow(1)
+        self.models.load(self.listed[i])
+
+    def options(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("网格与故障恢复")
+        box = QFormLayout(dialog)
+        entries = {}
+        for key, title in zip(self.advanced, ["光学面", "镜体", "铜管", "铟镓"]):
+            w = QDoubleSpinBox()
+            w.setRange(0.001, 1000)
+            w.setDecimals(3)
+            w.setValue(self.advanced[key])
+            w.setSuffix(" mm")
+            entries[key] = w
+            box.addRow(title, w)
+        for key, title, lo, hi in [
+            ("timeout", "每阶段超时（秒）", 1, 604800),
+            ("retries", "失败后重试次数", 0, 5),
+        ]:
+            w = QSpinBox()
+            w.setRange(lo, hi)
+            w.setValue(self.controls[key])
+            entries[key] = w
+            box.addRow(title, w)
+        actions = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        actions.accepted.connect(dialog.accept)
+        actions.rejected.connect(dialog.reject)
+        box.addRow(actions)
+        if dialog.exec():
+            for mapping in (self.advanced, self.controls):
+                for k in mapping:
+                    mapping[k] = entries[k].value()
 
     def selector(self):
         self.mirror.blockSignals(True)
@@ -447,34 +400,53 @@ class Window(QMainWindow):
     def overview(self, *args):
         mirror = self.mirror.currentText() if self.mirror.currentIndex() > 0 else ""
         names = [p.name for p in self.heatdir.glob("*.txt")]
+        by_mirror = {}
+        for name in names:
+            parsed = LOAD.match(name)
+            if parsed:
+                by_mirror.setdefault(parsed[3], []).append(name)
+        self.listed = []
+        hidden = 0
         items = []
         used = set()
         for p in sorted((self.files / "Model").glob("*.pmdb")):
             cols = p.stem.split("_")
             if mirror and cols[0] != mirror:
                 continue
-            hits = [
-                n for n in names if "_" + cols[0] + " " in n or "_" + cols[0] + "_" in n
-            ]
-            used.update(hits)
+            hits = by_mirror.get(cols[0], [])
+            if self.match.isChecked() and not hits:
+                hidden += 1
+                continue
             try:
                 items.append(
                     [
-                        p.stem[:31] + "…",
-                        *[float(cols[k]) * 1000 for k in (1, 3, 4)],
+                        cols[0],
+                        kind(p),
+                        *[float(cols[k]) * 1000 for k in (1, 2, 3, 4)],
                         len(hits),
                     ]
                 )
+                self.listed.append(p)
+                used.update(hits)
             except (IndexError, ValueError):
-                continue
+                hidden += 1
+        self.catalog.clearSelection()
         fill(self.catalog, items)
+        for i, p in enumerate(self.listed):
+            for j in range(6):
+                self.catalog.item(i, j).setToolTip(p.name)
+            self.catalog.item(i, 6).setToolTip(
+                "\n".join(by_mirror.get(items[i][0], [])) or "无匹配热载荷"
+            )
         for l, n in zip(
             self.totals,
             [len(items), len(used), sum(i[-1] for i in items), self.workers.value()],
         ):
             l.setText(str(n))
-        self.where.setWordWrap(True)
-        self.where.setText("载荷目录    " + str(self.heatdir))
+        show_path(
+            self.where, f"已隐藏 {hidden} 个模型    ·    载荷目录    {self.heatdir}"
+        )
+        self.where.setToolTip(f"模型    {self.files / 'Model'}\n载荷    {self.heatdir}")
 
     def settings(self):
         return dict(
@@ -483,7 +455,18 @@ class Window(QMainWindow):
             mirror=self.mirror.currentText()
             if self.mirror.currentIndex() > 0
             else None,
+            models=(
+                [
+                    self.listed[i.row()].name
+                    for i in self.catalog.selectionModel().selectedRows()
+                ]
+                if self.only_selection.isChecked()
+                else [p.name for p in self.listed]
+                if self.match.isChecked()
+                else None
+            ),
             settings=dict(
+                **self.advanced,
                 group=self.group.isChecked(),
                 skip_first=self.skip.isChecked(),
                 temperature=self.temp.value(),
@@ -494,6 +477,9 @@ class Window(QMainWindow):
 
     def preview(self):
         cfg = self.settings()
+        if cfg["models"] == []:
+            self.msg.setText("未选择有效模型，请选择表格行或检查载荷与镜号")
+            return
         self.async_job(
             lambda: plan(**cfg),
             lambda cases: self.msg.setText(
@@ -502,19 +488,37 @@ class Window(QMainWindow):
         )
 
     def start(self):
-        if busy() or self.q and self.q.poll() is None:
+        if self.job or busy() or self.q and self.q.poll() is None:
             self.msg.setText("检测到已有求解器或队列，当前分析继续运行。")
+            return
+        cfg = dict(**self.settings(), workers=self.workers.value(), **self.controls)
+        if cfg["models"] == []:
+            self.msg.setText("未选择有效模型，请选择表格行或检查载荷与镜号")
+            return
+        self.async_job(
+            lambda: plan(
+                **{
+                    k: v
+                    for k, v in cfg.items()
+                    if k not in ("workers", "timeout", "retries")
+                }
+            ),
+            lambda cases: self.confirm(cfg, cases),
+        )
+
+    def confirm(self, cfg, cases):
+        if busy():
+            self.msg.setText("检测到已有求解器，暂不启动。")
             return
         if (
             QMessageBox.question(
                 self,
                 "启动 Mechanical",
-                "将占用本机 ANSYS 许可证。新版需要先核对载荷分组和基准结果，是否启动当前选择？",
+                f"将启动 {len(cases)} 组、共 {sum(len(c['heats']) for c in cases)} 个工况，并发上限 {cfg['workers']}。需要本机 ANSYS 许可证，是否启动？",
             )
             != QMessageBox.Yes
         ):
             return
-        cfg = dict(**self.settings(), workers=self.workers.value())
         path = self.runtime / f"plan_{stamp()}.json"
         atomic(path, cfg)
         self.log = path.with_suffix(".log")
@@ -542,216 +546,23 @@ class Window(QMainWindow):
                 stdin=subprocess.DEVNULL,
                 creationflags=flags,
             )
-        self.nav.setCurrentRow(4)
+        self.nav.setCurrentRow(3)
         self.msg.setText(str(self.log))
-
-    def flux(self):
-        v = self.page("FEA_CAL   /   HEAT FLUX", "功率密度")
-        self.span = combo(["2σ", "4σ", "6σ"])
-        self.span.setCurrentIndex(2)
-        self.span.currentIndexChanged.connect(self.beam_table)
-        row(
-            v,
-            button("打开热参数 Excel", self.open_excel),
-            self.span,
-            None,
-            button("核对现有载荷", self.check),
-            button("导出并用于求解", self.generate, True),
-        )
-        self.heatmap = Chart()
-        v.addWidget(self.heatmap)
-        self.heatgrid = grid(
-            v, ["工况", "σx / mm", "σy / mm", "吸收功率 / W", "积分 / W"]
-        )
-        self.heatgrid.currentCellChanged.connect(self.select_beam)
-        self.heatnote = label("", "Note")
-        v.addWidget(self.heatnote)
-
-    def open_excel(self):
-        file, _ = QFileDialog.getOpenFileName(
-            self, "打开热载参数", "", "Excel (*.xlsx)"
-        )
-        if file:
-            self.template(Path(file))
-
-    def template(self, path):
-        try:
-            self.beams = workbook(path)
-        except Exception as e:
-            self.msg.setText(str(e))
-            return
-        self.heatnote.setWordWrap(True)
-        self.heatnote.setText(str(path))
-        self.beam_table()
-        self.cases.clear()
-        self.cases.addItems(["全长"] + sorted({b.label for b in self.beams}))
-
-    def beam_table(self, *args):
-        k = 2 * (self.span.currentIndex() + 1)
-        fill(
-            self.heatgrid,
-            [
-                [b.filename, b.sx, b.sy, b.watts, integrate(b.grid(k))]
-                for b in self.beams
-            ],
-        )
-        self.heatgrid.setCurrentCell(0, 0)
-        self.select_beam(0)
-
-    def select_beam(self, i, *args):
-        if i >= 0 and i < len(self.beams):
-            self.heatmap.heat(self.beams[i].grid((self.span.currentIndex() + 1) * 2))
-
-    def check(self):
-        f = self.runtime / f"audit_{stamp()}.csv"
-        fn = partial(
-            audit, self.beams, self.heatdir, f, 2 * (self.span.currentIndex() + 1)
-        )
-        self.async_job(
-            fn,
-            lambda rows: self.msg.setText(
-                f"一致 {sum(r[-1] == 'match' for r in rows)}    不一致 {sum(r[-1] == 'mismatch' for r in rows)}    无对应模板 {sum(r[-1] == 'no reference' for r in rows)}    {f}"
-            ),
-        )
-
-    def generate(self):
-        d = self.runtime / f"Heatload_{stamp()}"
-
-        def done(rows):
-            self.heatdir = d
-            self.overview()
-            self.msg.setText(f"生成 {len(rows)} 份载荷，已切换输入目录    {d}")
-
-        self.async_job(
-            partial(export, self.beams, d, 2 * (self.span.currentIndex() + 1)), done
-        )
-
-    def screen(self):
-        v = self.page("SCREENING   /   2D", "二维截面快速预估")
-        v.addWidget(
-            label(
-                "均质矩形 · 平面应力 · 底部中心对流。此页只用于趋势预估，不包含三维接触和槽孔。",
-                "Note",
-            )
-        )
-        self.dim = []
-        for txt, val in [("镜长", 650), ("厚度", 50), ("宽度", 60), ("冷却长度", 300)]:
-            box = QDoubleSpinBox()
-            box.setRange(0.1, 5000)
-            box.setValue(val)
-            box.setSuffix(" mm")
-            self.dim.extend([label(txt), box])
-        row(v, *self.dim)
-        self.preview_t = Chart()
-        self.preview_u = Chart()
-        v.addWidget(self.preview_t, 1)
-        v.addWidget(self.preview_u, 1)
-        row(
-            v,
-            label(
-                "k = 148 W/(m·K)   ·   E = 130 GPa   ·   ν = 0.28   ·   α = 2.6 ppm/K",
-                "Note",
-            ),
-            None,
-            button("载入 TXT 并求解", self.estimate, True),
-        )
-
-    def estimate(self):
-        f, _ = QFileDialog.getOpenFileName(
-            self, "热载荷", str(self.heatdir), "热载荷 (*.txt)"
-        )
-        if f:
-            self.estimate_file(f)
-
-    def estimate_file(self, f):
-        dims = [b.value() / 1000 for b in self.dim[1::2]]
-        try:
-            m = Screen(Section(*dims, h=self.film.value()))
-            q, total = m.load(f)
-            dt, u = m.solve(q)
-            x = m.x * 1000
-            self.preview_t.plot([(x, dt[m.top])], "表面温升   /   K")
-            self.preview_u.plot([(x, u[m.top] * 1e9)], "表面竖向位移   /   nm")
-            self.msg.setText(
-                f"{Path(f).name}    网格积分 {total:.5g} W    映射至镜体 {q.sum():.5g} W"
-            )
-        except Exception as e:
-            self.msg.setText(str(e))
-
-    def optics(self):
-        v = self.page("OPTICS   /   SURFACE", "面形分析")
-        self.cases = combo([])
-        self.band = combo(["2σ", "4σ", "6σ"])
-        self.band.setCurrentIndex(2)
-        row(
-            v,
-            self.cases,
-            self.band,
-            None,
-            button("选择路径目录并生成 Excel", self.report, True),
-        )
-        v.addWidget(
-            label(
-                "按所选分组匹配波长，截取靠近镜面中心的光斑。全长模式从路径直接读取镜长。",
-                "Note",
-            )
-        )
-        self.opts = grid(
-            v,
-            [
-                "路径",
-                "高度 σ / nm",
-                "斜率 / nrad",
-                "PV / nm",
-                "去二次 / nm",
-                "半径 / km",
-            ],
-        )
-
-    def report(self):
-        folder = self.folder(
-            "选择同一反射镜的 *_path.txt 目录", LOCAL / "validation_data/results"
-        )
-        if not folder:
-            return
-        out = self.runtime / f"optics_{stamp()}.xlsx"
-
-        def done(rows):
-            fill(
-                self.opts,
-                [
-                    [
-                        r[k]
-                        for k in (
-                            "file",
-                            "height_nm",
-                            "slope_nrad",
-                            "PV_nm",
-                            "detrended_nm",
-                            "radius_km",
-                        )
-                    ]
-                    for r in rows
-                ],
-            )
-            self.msg.setText(f"{len(rows)} 条面形记录    {out}")
-
-        self.async_job(
-            partial(
-                report,
-                folder.glob("*_path.txt"),
-                out,
-                self.beams if self.cases.currentIndex() > 0 else None,
-                2 * (self.band.currentIndex() + 1),
-                self.cases.currentText(),
-            ),
-            done,
-        )
 
     def monitor(self):
         v = self.page("OPERATIONS   /   QUEUE", "求解监控")
-        self.state = label("尚无任务", "Note")
-        row(v, self.state, None, button("当前阶段结束后暂停", self.pause))
+        self.state = label("尚未提交新版任务，可在数据后处理中打开历史结果。", "Note")
+        self.pause_btn = button("阶段结束后暂停", self.pause)
+        self.analysis_btn = button("分析已完成结果", self.show_results, True)
+        self.pause_btn.setEnabled(False)
+        self.analysis_btn.setEnabled(False)
+        row(
+            v,
+            self.state,
+            None,
+            self.pause_btn,
+            self.analysis_btn,
+        )
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         v.addWidget(self.bar)
@@ -762,6 +573,19 @@ class Window(QMainWindow):
                 "Note",
             )
         )
+
+    def show_results(self):
+        self.results.scope.blockSignals(True)
+        self.results.scope.setCurrentIndex(0)
+        self.results.scope.blockSignals(False)
+        self.results.pick.hide()
+        self.results.group.hide()
+        self.results.source = self.queue
+        self.results.loaded = False
+        if self.nav.currentRow() == 4:
+            self.results.reload()
+        else:
+            self.nav.setCurrentRow(4)
 
     def pause(self):
         self.queue.mkdir(exist_ok=True)
@@ -775,9 +599,27 @@ class Window(QMainWindow):
         if self.q and self.q.poll() is not None:
             self.msg.setText(f"调度器退出码 {self.q.returncode}    {self.log}")
             self.q = None
-        if self.nav.currentRow() != 4 or not (self.queue / "studio.sqlite3").exists():
+        if self.nav.currentRow() != 3 or not (self.queue / "studio.sqlite3").exists():
             return
         rows = Journal(self.queue).rows()
+        self.pause_btn.setEnabled(
+            any(r["state"] in ("running", "pending") for r in rows)
+        )
+        self.analysis_btn.setEnabled(
+            any(r["stage"] == "structure" and r["state"] == "done" for r in rows)
+        )
+        words = {
+            "structure": "结构",
+            "thermal": "热分析",
+            "optics": "面形",
+            "done": "完成",
+            "running": "运行中",
+            "paused": "已暂停",
+            "failed": "失败",
+            "pending": "排队中",
+            "invalid": "校验失败",
+            "interrupted": "已中断",
+        }
         done = sum(r["state"] == "done" for r in rows)
         self.bar.setRange(0, max(1, len(rows)))
         self.bar.setValue(done)
@@ -787,15 +629,18 @@ class Window(QMainWindow):
         fill(
             self.records,
             [
-                [r[k] for k in ("title", "stage", "state", "tries", "detail")]
+                [
+                    words.get(r[k], r[k])
+                    for k in ("title", "stage", "state", "tries", "detail")
+                ]
                 for r in rows[:500]
             ],
         )
 
 
-def main():
+def main(standalone=False):
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    w = Window()
+    w = Window(standalone)
     w.show()
     return app.exec()

@@ -23,14 +23,105 @@ def test_app(tmp_path, monkeypatch):
         assert w.stack.currentIndex() == i
         assert not w.grab().isNull()
     assert len(w.beams) == 3
-    w.generate()
-    until = time.time() + 12
-    while w.job and time.time() < until:
+    wait(app, w)
+    w.nav.setCurrentRow(0)
+    c = w.converter
+    c.go.click()
+    wait(app, w)
+    assert len(list(c.out.glob("*.txt"))) == 3 and w.heatdir != c.out
+    c.send.click()
+    assert w.stack.currentIndex() == 2 and w.heatdir == c.out
+    c.mode.button(1).click()
+    c.fields[2].setText("-4")
+    assert not c.go.isEnabled()
+    c.edit_selected()
+    assert c.go.isEnabled()
+    c.mode.button(2).click()
+    c.load_map(next(w.heatdir.glob("*.txt")))
+    c.swap.click()
+    c.go.click()
+    wait(app, w)
+    assert len(list(c.out.glob("*.txt"))) == 1
+    w.nav.setCurrentRow(1)
+    m = w.models
+    m.table.item(3, 2).setText("223")
+    m.table.item(3, 3).setText("1")
+    assert len(m.active) == 3
+    m.add.click()
+    m.add.click()
+    assert len(m.queue) == 3
+    for kind in ("INGA 1", "INGA 3", "IN 1"):
+        m.type.setCurrentText(kind)
+        assert m.active and m.active[0].model == kind
+    monkeypatch.setattr("studio.model_page.busy", lambda: True)
+    m.start_btn.click()
+    assert not w.job and "ANSYS" in w.msg.text()
+    w.close()
+    w = ui.Window()
+    assert len(w.models.queue) == 3
+    w.close()
+    w = ui.Window(True)
+    w.show()
+    app.processEvents()
+    assert not w.nav.isVisible() and not w.converter.send.isVisible()
+    w.close()
+
+
+def wait(app, w):
+    until = time.monotonic() + 14
+    while w.job and time.monotonic() < until:
         app.processEvents()
-        time.sleep(0.03)
-    assert not w.job and len(list(w.heatdir.glob("*.txt"))) == 3
-    w.estimate_file(next(w.heatdir.glob("*.txt")))
-    assert w.preview_u.lines
+        time.sleep(0.02)
+    app.processEvents()
+    assert not w.job, w.msg.text()
+
+
+def test_results_ui(tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+    import numpy as np
+    from zipfile import ZipFile
+
+    monkeypatch.setattr(ui, "LOCAL", tmp_path)
+    monkeypatch.setattr(ui, "RUNTIME", tmp_path / "run")
+    monkeypatch.setattr(ui, "DATA", tmp_path / "files")
+    src = tmp_path / "validation_data/results"
+    src.mkdir(parents=True)
+    for n in range(4):
+        for wave in (10, 20, 30):
+            x = np.linspace(0, 0.65, 202)
+            y = (n + wave) * 1e-6 * (x - 0.3) ** 2
+            f = src / f"00{n}_M1_{wave}nm_30.0_0.22{n}_path.txt"
+            np.savetxt(
+                f, np.column_stack((x, x, x, x, y)), header="s\tx\ty\tz\tu", comments=""
+            )
+    app = ui.QApplication.instance() or ui.QApplication([])
+    w = ui.Window()
+    w.resize(1120, 690)
+    w.show()
+    w.nav.setCurrentRow(4)
+    wait(app, w)
+    r = w.results
+    assert len(r.records) == 12 and len(r.chart.series) == 3
+    r.view.setCurrentIndex(3)
+    assert len(r.chart.series) == 3 and all(
+        len(line[1]) == 4 for line in r.chart.series
+    )
+    r.filters[1].setCurrentIndex(1)
+    assert len(r.visible) == 4 and len(r.chart.series) == 1
+    r.collect.click()
+    r.save.click()
+    wait(app, w)
+    assert load_workbook(r.last / "面形统计.xlsx").active.max_row == 5
+    assert len(list(r.last.rglob("*_path.txt"))) == 4
+    with ZipFile(r.last.with_suffix(".zip")) as pack:
+        assert "当前视图.png" in pack.namelist()
+    r.scope.setCurrentIndex(2)
+    assert not r.visible and not r.save.isEnabled()
+    r.group.setCurrentIndex(1)
+    wait(app, w)
+    assert len(r.visible) == 12 and r.records[0].foot == 112
+    r.problem.click()
+    assert not r.visible and not r.save.isEnabled()
     w.close()
 
 

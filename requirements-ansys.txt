@@ -3,5 +3,4 @@ ansys-mechanical-core==0.11.24
 ansys-geometry-core==0.10.9
 pint==0.24.4
 mpi4py==4.1.0
-matplotlib==3.10.3
 pandas==2.2.3

@@ -53,7 +53,7 @@ def kind(model):
     raise ValueError(f"未知几何文件名 {model}")
 
 
-def plan(files, settings=None, mirror=None, heat_dir=None):
+def plan(files, settings=None, mirror=None, heat_dir=None, models=None):
     cfg = {**DEFAULTS, **(settings or {})}
     if any(type(cfg[k]) is not bool for k in ("group", "single_mesh", "skip_first")):
         raise ValueError("开关应为布尔值")
@@ -74,6 +74,8 @@ def plan(files, settings=None, mirror=None, heat_dir=None):
         raise ValueError("对流系数应为非负整数")
     files = Path(files).resolve()
     material = files / "Material/SYS.engd"
+    if not material.is_file() or not material.stat().st_size:
+        raise ValueError(f"请在项目中提供材料库 {material}")
     heats = defaultdict(list)
     sources = {s: sha(ROOT / "src" / s) for s in SOURCE}
     revision = fingerprint(
@@ -96,7 +98,10 @@ def plan(files, settings=None, mirror=None, heat_dir=None):
             continue
         heats[match[3]].append({**ref(f), "wave": match[2]})
     cases = []
+    requested = set(models) if models is not None else None
     for geo in sorted((files / "Model").glob("*.pmdb")):
+        if requested is not None and geo.name not in requested:
+            continue
         prefix = geo.name.split("_")[0]
         if mirror and mirror != prefix:
             continue
@@ -129,6 +134,8 @@ def plan(files, settings=None, mirror=None, heat_dir=None):
             )
             case["key"] = fingerprint(case)[:20]
             cases.append(case)
+    if requested and {c["model"]["name"] for c in cases} != requested:
+        raise ValueError("选择的模型已变更，请重新选择")
     if not cases:
         raise ValueError("找不到匹配的 PMDB / 热载荷")
     return cases

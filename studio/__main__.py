@@ -25,7 +25,15 @@ def busy():
 
     for p in psutil.process_iter(["name"]):
         name = (p.info["name"] or "").lower()
-        if name in ("ansys.exe", "ansys242.exe", "ansyswbu.exe", "ansyscl.exe"):
+        if name in (
+            "ansys.exe",
+            "ansys242.exe",
+            "ansyswbu.exe",
+            "ansyscl.exe",
+            "spaceclaim.exe",
+            "discovery.exe",
+            "ansys.geometryservice.exe",
+        ):
             return True
         if name in ("python.exe", "pythonw.exe"):
             try:
@@ -91,6 +99,7 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m studio")
     sub = parser.add_subparsers(dest="mode")
     sub.add_parser("gui")
+    sub.add_parser("convert")
     for name in ("plan", "solve", "_dispatch", "status", "pause"):
         p = sub.add_parser(name)
         p.add_argument("--root", type=Path, default=RUNTIME / "queue")
@@ -118,10 +127,10 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--section", type=Path)
     args = parser.parse_args()
-    if args.mode in (None, "gui"):
+    if args.mode in (None, "gui", "convert"):
         from .ui import main as gui
 
-        return gui()
+        return gui(args.mode == "convert")
     if args.mode in ("flux", "optics", "audit"):
         from .flux import audit, export, workbook
         from .optics import report
