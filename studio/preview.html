@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>FEA Studio · 三维预览</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        background-color: #122231;
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        color: #dce9f6;
+        font:
+          13px "Microsoft YaHei UI",
+          sans-serif;
+        user-select: none;
+        background: radial-gradient(ellipse at 48% 46%, #223b50, #122231 72%, #101e2c);
+      }
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        opacity: 0.32;
+        background-size: 24px 24px;
+        background-image: radial-gradient(#597693 0.8px, transparent 1px);
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+        cursor: grab;
+        outline: none;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      #detail {
+        position: absolute;
+        pointer-events: none;
+        padding: 6px 10px;
+        border-radius: 6px;
+        background: #0c1a29f5;
+        color: #eef8ff;
+        box-shadow: 0 3px 14px #09142055;
+        font-size: 12px;
+      }
+      header,
+      footer,
+      nav {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      header,
+      footer {
+        position: absolute;
+        inset: 9px 11px auto;
+        justify-content: space-between;
+        pointer-events: none;
+      }
+      footer {
+        inset: auto 11px 8px;
+      }
+      button {
+        cursor: pointer;
+        font: inherit;
+        padding: 4px 8px;
+        border: 1px solid #3c556b;
+        border-radius: 5px;
+        background: #1b2f41ef;
+        color: #c3d5e6;
+        pointer-events: auto;
+        white-space: nowrap;
+      }
+      button:hover {
+        color: white;
+        background: #2d4a60;
+      }
+      button[aria-pressed="true"] {
+        color: #77eed8;
+        background: #174348;
+        border-color: #35857f;
+      }
+      #info,
+      #hint,
+      #zoom {
+        position: absolute;
+        pointer-events: none;
+        color: #a5bed4;
+        font-size: 12px;
+        line-height: 19px;
+        text-shadow: 0 1px 4px #102030;
+      }
+      #info {
+        top: 44px;
+        left: 13px;
+      }
+      #info b {
+        color: #e7f5ff;
+        font-size: 14px;
+        margin-right: 10px;
+      }
+      #hint {
+        right: 12px;
+        top: 44px;
+      }
+      #zoom {
+        right: 13px;
+        bottom: 39px;
+        font-variant-numeric: tabular-nums;
+      }
+      #layers {
+        margin-left: auto;
+        gap: 1px;
+        padding: 2px 4px;
+        background: #102030a6;
+        border-radius: 6px;
+      }
+      #layers button {
+        background: transparent;
+        border: 0;
+        color: #d7e8f8;
+        font-size: 12px;
+        padding: 4px 6px;
+      }
+      #layers button::before {
+        display: inline-block;
+        content: "";
+        width: 9px;
+        height: 9px;
+        border-radius: 2px;
+        margin-right: 5px;
+        background: var(--swatch);
+      }
+      #layers button[aria-pressed="false"] {
+        opacity: 0.48;
+        text-decoration: line-through;
+      }
+      #layers button:hover {
+        background: #385169;
+      }
+      #message {
+        position: absolute;
+        top: 50%;
+        width: 100%;
+        text-align: center;
+        color: #a5bed4;
+        pointer-events: none;
+      }
+      @media (max-width: 540px) {
+        #hint {
+          display: none;
+        }
+      }
+      @media (max-width: 405px) {
+        button {
+          padding: 4px 5px;
+        }
+        header,
+        footer {
+          left: 5px;
+          right: 5px;
+        }
+      }
+      @media (max-height: 230px) {
+        #info,
+        #hint {
+          top: 34px;
+        }
+        header {
+          top: 4px;
+        }
+        footer {
+          bottom: 3px;
+        }
+        #zoom {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas tabindex="0" aria-label="三维预览，方向键旋转，加减号缩放，Home 复位"></canvas>
+    <header>
+      <nav id="views" aria-label="视角">
+        <button aria-pressed="true">轴测</button>
+        <button>俯视</button>
+        <button>侧视</button>
+        <button>端视</button>
+      </nav>
+      <nav>
+        <button id="split" aria-pressed="false" title="沿镜宽方向分离冷却部件，仅用于观察">拆分</button>
+        <button id="reset" title="恢复默认视角、缩放和部件可见性">复位</button>
+      </nav>
+    </header>
+    <div id="info"><b></b><span></span></div>
+    <div id="hint">拖动旋转 · 滚轮缩放 · 右键平移</div>
+    <div id="zoom"></div>
+    <footer><nav id="layers" aria-label="显示或隐藏部件"></nav></footer>
+    <div id="message">正在生成三维预览…</div>
+    <div id="detail" hidden></div>
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      const canvas = document.querySelector("canvas"),
+        ctx = canvas.getContext("2d");
+      const presets = [
+        [31, 25],
+        [180, 90],
+        [0, 0],
+        [90, 0],
+      ];
+      const materials = {
+        mirror: ["镜体", "#aabed6", [163, 185, 209]],
+        optics: ["光学面", "#52d7c7", [61, 187, 177]],
+        alloy: ["铟镓", "#76abff", [100, 157, 250]],
+        copper: ["铜管", "#ffa35c", [238, 140, 76]],
+      };
+      let data, yaw, pitch, zoom, panX, panY, split, dragging, frame;
+      let previousPose, descriptions, pixelRatio;
+      const hidden = new Set();
+      const rad = Math.PI / 180;
+      const mm = (n) => Number(n.toPrecision(7));
+      const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+      function preset(i) {
+        [...$("views").children].forEach((button, j) => button.setAttribute("aria-pressed", i === j));
+        if (i >= 0) {
+          [yaw, pitch] = presets[i];
+          zoom = 1;
+          panX = panY = 0;
+        }
+        invalidate();
+      }
+      function reset() {
+        split = false;
+        previousPose = null;
+        $("split").setAttribute("aria-pressed", false);
+        hidden.clear();
+        for (const b of $("layers").children) b.setAttribute("aria-pressed", true);
+        preset(0);
+      }
+      function setScene(next) {
+        const changed = !data || data.model !== next.model;
+        data = next;
+        const v = data.values;
+        $("info").querySelector("b").textContent = data.prefix + "  ·  " + data.model;
+        $("info").querySelector("span").textContent = [v.l, v.b, v.t].map(mm).join(" × ") + " mm";
+        $("message").textContent = "";
+        if (changed) reset();
+        descriptions = data.parts.map((part) => {
+          const { vertices, material } = part;
+          const extent = (i) =>
+            mm(Math.max(...vertices.map((p) => p[i])) - Math.min(...vertices.map((p) => p[i])));
+          if (material === "optics") return "光学面  " + mm(v.l_optics) + " × " + mm(v.b_optics) + " mm";
+          if (material === "mirror") return "镜体  " + [v.l, v.b, v.t].map(mm).join(" × ") + " mm";
+          if (material === "alloy") return "铟镓  ·  填充高度 " + mm(v.height_inga) + " mm";
+          const side = vertices.every((p) => p[0] > 0) || vertices.every((p) => p[0] < 0);
+          return (side ? "侧铜管  " : "中部铜管  ") + extent(0) + " mm  ·  通孔 Ø6 mm";
+        });
+        $("layers").replaceChildren();
+        for (const [key, [name, color]] of Object.entries(materials)) {
+          if (!data.parts.some((p) => p.material === key)) continue;
+          const b = document.createElement("button");
+          b.textContent = name + (key === "copper" ? " " + mm(v.OFHC_L_mid) + " mm" : "");
+          b.title = "点击显示或隐藏" + name + (key === "copper" ? "，标注为中部铜管长度" : "");
+          b.style.setProperty("--swatch", color);
+          b.setAttribute("aria-pressed", !hidden.has(key));
+          b.onclick = () => {
+            if (hidden.has(key)) hidden.delete(key);
+            else hidden.add(key);
+            b.setAttribute("aria-pressed", !hidden.has(key));
+            invalidate();
+          };
+          $("layers").append(b);
+        }
+        draw();
+      }
+
+      // Orthographic camera. Fit to projected geometry including the separated parts.
+      function project(w, h, dpr) {
+        const cy = Math.cos(yaw * rad),
+          sy = Math.sin(yaw * rad);
+        const cp = Math.cos(pitch * rad),
+          sp = Math.sin(pitch * rad);
+        const right = [-cy, sy, 0],
+          down = [sp * sy, sp * cy, -cp],
+          eye = [cp * sy, cp * cy, sp];
+        let x0 = Infinity,
+          y0 = Infinity,
+          x1 = -Infinity,
+          y1 = -Infinity;
+        const v = data.values,
+          gap = v.l_ingac ? Math.max(90, v.b * 2, v.t * 2.5) : Math.max(30, v.b * 0.6);
+        const parts = data.parts.map((part) => {
+          const offset = split ? part.direction * gap * (part.material === "alloy" ? 0.5 : 1) : 0;
+          const points = part.vertices.map(([x, y, z]) => {
+            const p = [x, y + offset, z],
+              u = dot(p, right),
+              t = dot(p, down);
+            x0 = Math.min(x0, u);
+            x1 = Math.max(x1, u);
+            y0 = Math.min(y0, t);
+            y1 = Math.max(y1, t);
+            return [u, t, dot(p, eye)];
+          });
+          return { ...part, points };
+        });
+        const reserved = (innerHeight <= 230 ? 94 : 115) * dpr;
+        const scale = zoom * Math.min((0.89 * w) / (x1 - x0), Math.max(h * 0.42, h - reserved) / (y1 - y0));
+        for (const { points } of parts) {
+          for (const p of points) {
+            p[0] = (p[0] - (x0 + x1) / 2) * scale + w / 2 + panX * dpr;
+            p[1] = (p[1] - (y0 + y1) / 2) * scale + h / 2 + (6 + panY) * dpr;
+            p[2] *= scale;
+          }
+        }
+        return { parts, right, down, eye };
+      }
+
+      // Small local depth buffer. This also works when the graphics driver denies WebGL.
+      // Fill horizontal spans so long, narrow triangles don't require scanning a full frame.
+      let image, pixels, depth, group;
+      function allocate(w, h) {
+        if (!image || image.width !== w || image.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          image = ctx.createImageData(w, h);
+          pixels = new Uint32Array(image.data.buffer);
+          depth = new Float32Array(w * h);
+          group = new Uint32Array(w * h);
+        }
+        pixels.fill(0);
+        group.fill(0);
+        depth.fill(-Infinity);
+      }
+      const rgb = (r, g, b) =>
+        0xff000000 | (Math.min(255, b) << 16) | (Math.min(255, g) << 8) | Math.min(255, r);
+      function triangle(a, b, c, material, shades) {
+        const abx = b[0] - a[0],
+          aby = b[1] - a[1],
+          abz = b[2] - a[2];
+        const acx = c[0] - a[0],
+          acy = c[1] - a[1],
+          acz = c[2] - a[2];
+        const nx = abz * acy - aby * acz,
+          ny = abx * acz - abz * acx,
+          nz = aby * acx - abx * acy;
+        if (nz < 1e-6) return;
+        const norm = Math.hypot(nx, ny, nz),
+          dx = -nx / nz,
+          dy = -ny / nz;
+        const light = 0.72 + (0.32 * (-0.34 * nx - 0.74 * ny + 0.58 * nz)) / norm;
+        const bucket = clamp(Math.round(light * 48), 14, 53);
+        const color = shades[bucket],
+          id = bucket + material * 64;
+        if (a[1] > b[1]) [a, b] = [b, a];
+        if (b[1] > c[1]) [b, c] = [c, b];
+        if (a[1] > b[1]) [a, b] = [b, a];
+        const w = image.width,
+          last = Math.min(image.height, Math.ceil(c[1]));
+        const slope = (c[0] - a[0]) / (c[1] - a[1]);
+        const first = (b[0] - a[0]) / (b[1] - a[1]),
+          second = (c[0] - b[0]) / (c[1] - b[1]);
+        for (let y = Math.max(0, Math.ceil(a[1])); y < last; y++) {
+          const left = a[0] + (y - a[1]) * slope;
+          const right = y < b[1] ? a[0] + (y - a[1]) * first : b[0] + (y - b[1]) * second;
+          const start = Math.max(0, Math.ceil(Math.min(left, right)));
+          const end = Math.min(w, Math.ceil(Math.max(left, right)));
+          let z = a[2] + dy * (y - a[1]) + dx * (start - a[0]);
+          for (let x = start, i = start + y * w; x < end; x++, i++, z += dx) {
+            if (z >= depth[i] - 0.0001) {
+              depth[i] = z;
+              group[i] = id;
+              pixels[i] = color[x];
+            }
+          }
+        }
+      }
+      function paintParts(parts, w, h, dpr) {
+        // Broad reflections on the optical face and a narrower highlight on copper.
+        const ramps = {};
+        for (const [index, { material, points, faces }] of parts.entries()) {
+          if (hidden.has(material)) continue;
+          if (!ramps[material]) {
+            const [r, g, b] = materials[material][2];
+            const sheen = new Float32Array(w);
+            for (let x = 0; x < w; x++) {
+              const u = x / w + 0.15 * Math.sin(yaw * rad);
+              sheen[x] =
+                0.94 +
+                0.07 * Math.cos(6 * u) +
+                0.24 * Math.exp(-((u - 0.47) ** 2) / 0.012) +
+                0.13 * Math.exp(-((u - 0.9) ** 2) / 0.006);
+            }
+            const shades = [];
+            for (let k = 14; k <= 53; k++) {
+              const row = (shades[k] = new Uint32Array(w));
+              for (let x = 0; x < w; x++) {
+                const f = (k / 48) * sheen[x];
+                const glint = Math.max(0, f - 1) * (material === "optics" ? 300 : 105);
+                row[x] = rgb(r * f + glint, g * f + glint, b * f + glint);
+              }
+            }
+            ramps[material] = shades;
+          }
+          for (const [a, b, c] of faces)
+            triangle(points[a], points[b], points[c], index + 1, ramps[material]);
+        }
+        // Highlight silhouettes and crease lines, leave coplanar triangulation invisible.
+        const step = Math.max(1, Math.round(0.65 * dpr));
+        const radius = 4 * step;
+        const occlusion = (i, j) => group[j] && group[i] !== group[j] && depth[j] > depth[i] + radius;
+        for (let y = step; y < h - step; y++) {
+          for (let i = y * w + step; i < (y + 1) * w - step; i++) {
+            if (!group[i]) continue;
+            const high =
+              Math.abs(group[i - step] - group[i]) > 3 || Math.abs(group[i - step * w] - group[i]) > 3;
+            const low =
+              Math.abs(group[i + step] - group[i]) > 3 || Math.abs(group[i + step * w] - group[i]) > 3;
+            const shadow =
+              !dragging && ((i % w >= radius && occlusion(i, i - radius)) || occlusion(i, i - radius * w));
+            if (!high && !low && !shadow) continue;
+            const col = pixels[i],
+              f = shadow ? 0.74 : high ? 1.15 : 0.63,
+              glow = high && !shadow ? 22 : 0;
+            pixels[i] = rgb(
+              (col & 255) * f + glow,
+              ((col >> 8) & 255) * f + glow,
+              ((col >> 16) & 255) * f + glow,
+            );
+          }
+        }
+        ctx.putImageData(image, 0, 0);
+      }
+      function axes(right, down, eye, dpr) {
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.translate(32, innerHeight - 29);
+        ctx.lineWidth = 1.7;
+        ctx.font = "bold 10px Segoe UI";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const i of [0, 1, 2].sort((a, b) => eye[a] - eye[b])) {
+          const x = right[i],
+            y = down[i];
+          if (Math.hypot(x, y) < 0.15) continue;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(x * 18, y * 18);
+          ctx.strokeStyle = ctx.fillStyle = ["#ff9297", "#88e4a4", "#7fbaff"][i];
+          ctx.stroke();
+          ctx.fillText("XYZ"[i], x * 24, y * 24);
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.4, 0, 7);
+        ctx.fillStyle = "#deedff";
+        ctx.fill();
+        ctx.restore();
+      }
+      function draw() {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        if (!data || !innerWidth || !innerHeight) return;
+        const dpr = Math.min(
+          dragging ? 1 : Math.max(2, devicePixelRatio),
+          Math.sqrt(3600000 / (innerWidth * innerHeight)),
+        );
+        pixelRatio = dpr;
+        $("detail").hidden = true;
+        const w = Math.round(innerWidth * dpr),
+          h = Math.round(innerHeight * dpr);
+        allocate(w, h);
+        const { parts, right, down, eye } = project(w, h, dpr);
+        paintParts(parts, w, h, dpr);
+        axes(right, down, eye, dpr);
+        $("zoom").textContent = zoom === 1 ? "" : Math.round(zoom * 100) + "%";
+        $("message").textContent = parts.every((p) => hidden.has(p.material))
+          ? "全部部件已隐藏，点击图例恢复"
+          : "";
+      }
+      function invalidate() {
+        if (!frame) frame = requestAnimationFrame(draw);
+      }
+      function magnify(factor, x = 0, y = 0) {
+        const next = clamp(zoom * factor, 0.25, 24);
+        panX = x - ((x - panX) * next) / zoom;
+        panY = y - ((y - panY) * next) / zoom;
+        zoom = next;
+        invalidate();
+      }
+      function orbit(x, y) {
+        yaw += x;
+        pitch = clamp(pitch + y, -90, 90);
+        preset(-1);
+      }
+      let pointer;
+      canvas.onpointerdown = (e) => {
+        if (pointer) return;
+        $("detail").hidden = true;
+        canvas.setPointerCapture(e.pointerId);
+        pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, pan: e.button !== 0 || e.shiftKey };
+      };
+      canvas.onpointermove = (e) => {
+        if (!pointer) {
+          if (!group) return;
+          const i = Math.floor(e.clientY * pixelRatio) * image.width + Math.floor(e.clientX * pixelRatio);
+          const detail = $("detail"),
+            index = (group[i] >> 6) - 1;
+          detail.hidden = index < 0;
+          if (index >= 0) {
+            detail.textContent = descriptions[index];
+            detail.style.left = clamp(e.clientX + 13, 4, innerWidth - detail.offsetWidth - 4) + "px";
+            detail.style.top = Math.max(2, e.clientY - 38) + "px";
+          }
+          return;
+        }
+        if (pointer.id !== e.pointerId) return;
+        const dx = e.clientX - pointer.x,
+          dy = e.clientY - pointer.y;
+        pointer.x = e.clientX;
+        pointer.y = e.clientY;
+        dragging = true;
+        if (pointer.pan) {
+          panX += dx;
+          panY += dy;
+          invalidate();
+        } else orbit(dx * 0.42, dy * 0.42);
+      };
+      canvas.onpointerleave = () => {
+        $("detail").hidden = true;
+      };
+      canvas.onlostpointercapture = () => {
+        pointer = null;
+        dragging = false;
+        invalidate();
+      };
+      canvas.oncontextmenu = (e) => e.preventDefault();
+      canvas.onwheel = (e) => {
+        e.preventDefault();
+        const delta = e.deltaY * (e.deltaMode === 1 ? 24 : 1);
+        magnify(Math.exp(-delta * 0.0015), e.clientX - innerWidth / 2, e.clientY - innerHeight / 2 - 6);
+      };
+      canvas.onkeydown = (e) => {
+        const move = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5] }[e.key];
+        if (move) orbit(...move);
+        else if (e.key === "Home") reset();
+        else if (e.key === "+" || e.key === "=") magnify(1.2);
+        else if (e.key === "-") magnify(1 / 1.2);
+        else return;
+        e.preventDefault();
+      };
+      [...$("views").children].forEach((button, i) => (button.onclick = () => preset(i)));
+      $("split").onclick = () => {
+        split = !split;
+        $("split").setAttribute("aria-pressed", split);
+        // Looking along Y would otherwise hide the separation completely.
+        if (split && Math.abs(Math.cos(yaw * rad) * Math.cos(pitch * rad)) > 0.65) {
+          previousPose = [yaw, pitch];
+          yaw = 13;
+          pitch = 49;
+          preset(-1);
+        } else if (!split && previousPose && yaw === 13 && pitch === 49) {
+          [yaw, pitch] = previousPose;
+          const i = presets.findIndex(([a, b]) => a === yaw && b === pitch);
+          preset(i);
+        } else previousPose = null;
+        zoom = 1;
+        panX = panY = 0;
+        invalidate();
+      };
+      $("reset").onclick = canvas.ondblclick = reset;
+      window.onresize = invalidate;
+      reset();
+      /*__SCENE__*/
+    </script>
+  </body>
+</html>

@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -32,6 +32,7 @@ from .modeling import (
     restore_queue,
     save_design,
 )
+from .preview import Preview, parameters
 from .solver import ROOT
 from .widgets import (
     button,
@@ -57,10 +58,7 @@ class Sketch(QWidget):
         p.fillRect(self.rect(), QColor("#14232f"))
         if self.design:
             d = self.design
-            v = {
-                k: float(x) * 1000 if k not in SWITCHES else x
-                for k, x in zip(keys(d.model), d.args)
-            }
+            v = parameters(d)
             length, width, depth, mid = [v[k] for k in ("l", "b", "t", "OFHC_L_mid")]
             w = self.width()
             p.setPen(QColor("#bfd2e5"))
@@ -149,12 +147,10 @@ class ModelPage(QWidget):
         )
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
-        left = QWidget()
+        left = self.editor = QWidget()
         l = QVBoxLayout(left)
         l.setContentsMargins(0, 0, 9, 0)
-        l.addWidget(
-            label("尺寸单位 mm   ·   单个模型只填初值，批量扫描再填终值和步长", "Note")
-        )
+        l.addWidget(label("单位 mm   ·   单件填初值，批量扫描再填终值和步长", "Note"))
         table = self.table = grid(l, ["参数", "初值", "终值", "步长"])
         table.setColumnWidth(0, 150)
         table.setSelectionBehavior(QAbstractItemView.SelectItems)
@@ -169,8 +165,16 @@ class ModelPage(QWidget):
         right = QWidget()
         box = QVBoxLayout(right)
         box.setContentsMargins(9, 0, 0, 0)
-        self.sketch = Sketch()
-        box.addWidget(self.sketch)
+        self.preview = Preview(Sketch(), self.toggle_preview, self.host.msg)
+        box.addWidget(self.preview, 3)
+        self.jobs_panel = QWidget()
+        box.addWidget(self.jobs_panel, 2)
+        box = QVBoxLayout(self.jobs_panel)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.escape = QShortcut(Qt.Key_Escape, self)
+        self.escape.setContext(Qt.WidgetWithChildrenShortcut)
+        self.escape.setEnabled(False)
+        self.escape.activated.connect(self.restore_preview)
         self.count = label("建模队列", "Note")
         self.remove = button("移除选中", self.delete)
         self.clear = button("清空", self.clear_queue)
@@ -187,7 +191,7 @@ class ModelPage(QWidget):
         self.pause.setEnabled(False)
         row(box, label("并发"), self.workers, None, self.pause, self.start_btn)
         split.addWidget(right)
-        split.setSizes([520, 446])
+        split.setSizes([430, 570])
         v.addWidget(split, 1)
         self.note = path_label()
         self.open = button("模型目录", lambda: reveal(self.finished / "Model"))
@@ -204,6 +208,17 @@ class ModelPage(QWidget):
             except (OSError, ValueError, TypeError, KeyError):
                 self.host.msg.setText("上次建模队列无法恢复，原文件已保留")
         self.rebuild(save=False)
+
+    def toggle_preview(self):
+        expand = not self.editor.isHidden()
+        self.editor.setHidden(expand)
+        self.jobs_panel.setHidden(expand)
+        self.escape.setEnabled(expand)
+        self.preview.enlarge.setText("收起" if expand else "放大")
+
+    def restore_preview(self):
+        if self.editor.isHidden():
+            self.toggle_preview()
 
     def values(self):
         return {
@@ -252,6 +267,8 @@ class ModelPage(QWidget):
     def refresh(self, *_):
         if not self.model:
             return
+        self.jobs.setCurrentCell(-1, -1)
+        self.jobs.clearSelection()
         try:
             self.active = expand(
                 self.model, self.prefix.text().strip().upper(), self.values()
@@ -271,14 +288,15 @@ class ModelPage(QWidget):
                 detail
                 + f"\n光学面留空时联动    ·    首件 {optical[0]:g} × {optical[1]:g} mm"
             )
-            self.sketch.design = first
+            self.preview.set_design(
+                first, "扫描首件" if len(self.active) > 1 else "当前参数"
+            )
             self.add.setEnabled(not self.running)
         except ValueError as exc:
             self.active = []
             self.summary.setText(str(exc))
             self.add.setEnabled(False)
-            self.sketch.design = None
-        self.sketch.update()
+            self.preview.set_design(None, "检查参数", str(exc))
 
     def load(self, path):
         try:
@@ -370,13 +388,13 @@ class ModelPage(QWidget):
         for i, d in enumerate(self.queue.values()):
             self.jobs.item(i, 0).setToolTip(d.name)
             self.indices[d.name] = i
+        self.refresh()
 
     def select(self, i, *_):
         if i >= 0 and self.jobs.item(i, 0):
             d = self.queue.get(self.jobs.item(i, 0).toolTip())
             if d:
-                self.sketch.design = d
-                self.sketch.update()
+                self.preview.set_design(d, f"队列第 {i + 1} 件")
 
     def status(self, name, status):
         if name in self.indices:
