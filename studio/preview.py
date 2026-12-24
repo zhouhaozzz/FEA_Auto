@@ -173,10 +173,15 @@ class Preview(QWidget):
         self.timeout.start(10000)
         if self.worker.state() == QProcess.NotRunning:
             self.worker.start(sys.executable, ["-B", "-u", "-m", "studio.preview_mesh"])
-        self.worker.write((json.dumps(parameters(self.pending)) + "\n").encode())
+            # On Windows, FailedToStart can clear pending before start() returns.
+            if self.pending is None:
+                return
+        payload = (json.dumps(parameters(self.pending)) + "\n").encode()
+        if not self.worker.isWritable() or self.worker.write(payload) != len(payload):
+            self.fail("无法发送三维预览参数")
 
     def receive(self):
-        if not self.worker.canReadLine():
+        if not self.worker.isReadable() or not self.worker.canReadLine():
             return
         line = bytes(self.worker.readLine())
         pending, self.pending = self.pending, None
@@ -228,7 +233,8 @@ class Preview(QWidget):
         if self.worker.state() != QProcess.NotRunning:
             self.worker.kill()
             self.worker.waitForFinished(500)
-        self.worker.readAllStandardOutput()
+        if self.worker.isReadable():
+            self.worker.readAllStandardOutput()
 
     def fail(self, reason):
         self.failed = True

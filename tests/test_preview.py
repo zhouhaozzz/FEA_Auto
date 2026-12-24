@@ -2,15 +2,16 @@
 
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtCore import QUrl, qInstallMessageHandler
+from PySide6.QtWidgets import QFileDialog, QLabel, QWidget
 
-from studio import ui
+from studio import preview, ui
 from studio.modeling import defaults, expand
 from studio.preview import parameters
 from studio.preview_mesh import scene, solids
@@ -63,6 +64,55 @@ def test_inga_three_segments_and_mounting_slots():
     assert pos[2].volume() - side.volume() == pytest.approx(10 * 13 * 3)
 
 
+@pytest.fixture
+def preview_widget():
+    app = ui.QApplication.instance() or ui.QApplication([])
+    widget = preview.Preview(QWidget(), lambda: None, QLabel())
+    warnings = []
+
+    def capture(kind, context, message):
+        if "QProcess" in message and "QIODevice" in message:
+            warnings.append(message)
+        if previous:
+            previous(kind, context, message)
+
+    previous = qInstallMessageHandler(capture)
+    try:
+        yield widget, warnings
+    finally:
+        qInstallMessageHandler(previous)
+        widget.close()
+        app.processEvents()
+
+
+def test_preview_stop_before_start(preview_widget):
+    # Both hiding the page and quitting the application can request cleanup.
+    p, warnings = preview_widget
+    assert not p.worker.isOpen()
+    p.stop()
+    p.stop()
+    assert not warnings
+    assert not p.failed
+
+
+def test_preview_start_failure(preview_widget, tmp_path, monkeypatch):
+    p, warnings = preview_widget
+    design = expand("IN 1", "M1", defaults("IN 1"))[0]
+    p.set_design(design, "test")
+    p.loaded = True
+    monkeypatch.setattr(p, "isVisible", lambda: True)
+    monkeypatch.setattr(
+        preview, "sys", SimpleNamespace(executable=str(tmp_path / "missing.exe"))
+    )
+    p.request()
+    if not p.failed:
+        p.worker.waitForStarted(2000)
+    assert not warnings
+    assert p.failed and p.pending is None and not p.timeout.isActive()
+    assert p.stack.currentWidget() is p.fallback and p.fallback.design == design
+    assert not p.retry.isHidden()
+
+
 def test_preview_update_export_and_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "LOCAL", tmp_path)
     monkeypatch.setattr(ui, "RUNTIME", tmp_path / "run")
@@ -88,6 +138,8 @@ def test_preview_update_export_and_recovery(tmp_path, monkeypatch):
         return replies[0]
 
     try:
+        window.nav.setCurrentRow(0)
+        window.nav.setCurrentRow(1)
         wait(p.export.isEnabled)
         assert js("data.model") == "IN 1"
         assert js("pixels.some(pixel=>pixel!==0)")
