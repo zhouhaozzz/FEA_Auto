@@ -169,6 +169,13 @@ def sources(root):
             continue
         for name in sorted(files):
             if name.lower().endswith("_path.txt"):
+                # The legacy solver writes a reduced two-column copy alongside the full path.
+                if (
+                    base != root
+                    and base.name.casefold() == "deformation"
+                    and (base.parent / "Deformation_all" / name).is_file()
+                ):
+                    continue
                 group = base.relative_to(root).as_posix()
                 yield Record(base / name, group="" if group == "." else group)
 

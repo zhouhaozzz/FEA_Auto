@@ -5,12 +5,20 @@ from pathlib import Path
 import numpy as np
 from src import postprocess as legacy
 from studio.optics import analyze
+from studio.results import sources
 
 
 def compare(folder):
     errors = []
-    for f in sorted(folder.rglob("*_path.txt")):
+    for record in sources(folder):
+        if record.issue:
+            raise ValueError(f"{record.file}: {record.issue}")
+        f = record.file
         a = legacy.read_numeric_matrix(f)
+        if a.ndim != 2 or a.shape[1] < 5:
+            raise ValueError(
+                f"{f} 缺少五列路径数据，请选择 Deformation_all 或队列根目录"
+            )
         x = a[:, 0]
         length = float(np.ptp(x)) * 1000
         full = legacy.remove_linear_trend(x, a[:, 4])[0]

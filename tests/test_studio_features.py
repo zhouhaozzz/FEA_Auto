@@ -19,6 +19,21 @@ from studio.results import export_report, scan
 from studio.solver import ROOT, plan
 
 
+def test_legacy_paths_choose_full_export(tmp_path):
+    for folder in ("Deformation", "Deformation_all"):
+        (tmp_path / folder).mkdir()
+    name = "1_M1_50nm_30.0_0.221_path.txt"
+    short = tmp_path / "Deformation" / name
+    short.write_text("0 0\n0.3 1\n0.65 0\n")
+    full = tmp_path / "Deformation_all" / name
+    full.write_text("s\tx\ty\tz\tu\n0 0 0 0 0\n0.3 0.3 0 0 1e-6\n0.65 0.65 0 0 0\n")
+    rows = scan(tmp_path)
+    assert len(rows) == 1 and rows[0].file == full and rows[0].metrics
+    assert scan(short.parent)[0].issue
+    full.unlink()
+    assert scan(tmp_path)[0].issue
+
+
 def test_original_layout(tmp_path):
     beams = workbook(ROOT / "examples/beams.xlsx")
     export(beams, tmp_path / "layout", grouped=True)
