@@ -1,0 +1,4 @@
+FEA Studio 2.0 alpha
+New software contributions in studio/, benchmarks/, tests/ and scripts/ are provided under Apache-2.0.
+Original project sources, MATLAB reference material, solver data and third-party components retain their existing terms. This repository does not grant a license to Ansys or MATLAB products.
+The example workbook contains synthetic inputs and can be regenerated from examples/create_example.py.

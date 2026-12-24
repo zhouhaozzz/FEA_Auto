@@ -1,0 +1,12 @@
+geometry: M7
+colling_type: IN 1
+material: SYS
+model_parallel_workers: 5
+l: 0.65 0.65 0
+b: 0.06 0.06 0
+t: 0.05 0.05 0
+OFHC_L_mid: 0.221 0.4 0.001
+kaicao: yes
+cao_optics: 0.03 0.03 0
+cao_kuan: 0.008 0.008 0
+cao_height: 0.008 0.008 0

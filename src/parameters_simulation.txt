@@ -1,0 +1,8 @@
+heat_flux: SASE
+frequency: 100k
+temperature: 30 30 0
+conv_center: 3000 3000 0
+optics_face(mm): 2
+ns_mirror(mm): 4
+ns_cu(mm): 4
+num_cores: 5

@@ -64,6 +64,20 @@ if gemo_check == 1:
     notch_depth = float(sys.argv[10])
     print(l, b, t, OFHC_L_mid, OFHC_L_side, GAP_CU, dw_length, kong_height, kong_length, notch_depth)
 
+design_values = [
+    l,
+    b,
+    t,
+    OFHC_L_mid,
+    OFHC_L_side,
+    GAP_CU,
+    dw_length,
+    kong_height,
+    kong_length,
+    notch_depth,
+]
+design_name = "_".join([rw.read_geometry()] + [f"{value:.3f}" for value in design_values])
+
 #sys.exit()
 ## 默认单位m,Radian
 # Define the origin point of the plane
@@ -81,7 +95,7 @@ sketch_mirror=(
 modeler = launch_modeler()
 
 geometry_name = rw.read_geometry()
-design = modeler.create_design(geometry_name + "_" + sys.argv[1] + "_" + sys.argv[2] + "_" + sys.argv[3] + "_" + sys.argv[4] + "_" + sys.argv[5] + "_" + sys.argv[6] + "_" + sys.argv[7] + "_" + sys.argv[8] + "_" + sys.argv[9] + "_" + sys.argv[10])
+design = modeler.create_design(design_name)
 mirror_part = design.add_component("Mirror")
 # Extrude the sketch to create the body
 body_mirror = mirror_part.extrude_sketch("Mirror",sketch_mirror, -t * UNITS.m)
@@ -102,31 +116,31 @@ def find_circle_center(x1, y1, x2, y2, r):
         return x2, y2
     # 计算两点之间的距离的平方
     dist_sq = (x2 - x1)**2 + (y2 - y1)**2
-    
+
     # 圆心的坐标 (x_c, y_c) 的计算
     # 计算半径平方和距离的差
     d = r**2 - dist_sq / 4
-    
+
     if d < 0:
         raise ValueError("The radius is too small for the given points.")
-    
+
     # 中点坐标 (xm, ym)
     xm = (x1 + x2) / 2
     ym = (y1 + y2) / 2
-    
+
     # 计算圆心坐标
     dx = (y2 - y1) * math.sqrt(d) / dist_sq**0.5
     dy = (x2 - x1) * math.sqrt(d) / dist_sq**0.5
-    
+
     # 计算圆心1（位于垂直平分线正方向）
     xc, yc = xm + dx, ym - dy
-    
+
     return xc, yc
-### 
+###
 x1, y1, x2, y2, x3, y3, x4, y4 = (
-    l_ingac / 2, b / 2, 
-    xiakuan_ingac / 2, b / 2 - shen_ingac, 
-    -xiakuan_ingac / 2, b / 2 - shen_ingac, 
+    l_ingac / 2, b / 2,
+    xiakuan_ingac / 2, b / 2 - shen_ingac,
+    -xiakuan_ingac / 2, b / 2 - shen_ingac,
     -l_ingac / 2, b / 2
 )
 
@@ -252,9 +266,6 @@ body_cu_neg = OFHCN_part.extrude_sketch("OFHC_NGE", OFHC_neg_sketch, OFHC_L_side
 ##########################################################  铜管
 
 ########################################################## 负载区域
-l_optics = 0.7
-b_optics = 0.03
-
 sketch = Sketch(plane)
 sketch_opt=(
     sketch.segment(Point2D([l_optics/2,b_optics/2]), Point2D([l_optics/2,-b_optics/2]))
@@ -299,7 +310,7 @@ def create_conn_named_selection(faces_mine, indices, selection_name):
 
     # 创建命名选择
     design.create_named_selection(selection_name, faces=faces_to_include)
-    
+
 faces_mirror =body_mirror.faces
 faces_inga =body_inga.faces
 faces_cu_mid =body_cu_middle.faces
@@ -308,7 +319,7 @@ faces_cu_neg =body_cu_neg.faces
 
 create_conn_named_selection(faces_mirror, 15, "optics_face")
 create_conn_named_selection(faces_mirror,"5-9", "mirror_conn_inga")
-create_conn_named_selection(faces_inga,"0-4", "inga_conn_mirror")    
+create_conn_named_selection(faces_inga,"0-4", "inga_conn_mirror")
 create_conn_named_selection(faces_inga,"6-10", "inga_conn_ofhcn")
 create_conn_named_selection(faces_inga,"11-15", "inga_conn_ofhcm")
 create_conn_named_selection(faces_inga,"16-20", "inga_conn_ofhcp")
@@ -442,7 +453,11 @@ body_cu_neg.subtract(body_cu_cut2)
 
 
 # 构建目标保存路径
-cwd = os.path.dirname(os.getcwd())
+current_file_dir = os.path.dirname(os.path.abspath(__file__))
+if os.path.basename(current_file_dir) == "src":
+    cwd = os.path.dirname(current_file_dir)
+else:
+    cwd = os.getcwd()
 save_path = os.path.join(cwd, "Files", "Model")
 file_location = design.export_to_pmdb(save_path)
 

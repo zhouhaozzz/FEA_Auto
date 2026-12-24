@@ -1,49 +1,48 @@
 class GeometryParameters:
     def __init__(self):
-        # 反射镜相关参数
-        self.l = 0.85  # 反射镜长度
-        self.b = 0.05  # 反射镜宽度
-        self.t = 0.025  # 反射镜厚度
+        self.l = 0.85
+        self.b = 0.05
+        self.t = 0.025
 
-        # 光学区域相关参数
-        self.l_optics = 0.5  # 光学长度
-        self.b_optics = 0.03 # 光学宽度
+        self.l_optics = 0.5
+        self.b_optics = 0.03
 
-        # 铟镓开槽相关参数
-        self.inga_opt = 0.003  # 铟镓槽到光学面距离
-        self.l_ingac = 0.55  # 铟镓开槽上边长度
-        self.kuan_ingac = 0.008  # 铟镓开槽宽度
-        self.shen_ingac = 0.01  # 铟镓开槽深度
-        self.xiakuan_ingac = 0.5  # 铟镓开槽下层长度
-        self.r = 0.03  # 铟镓开槽半径
-        self.height_inga = 0.008  # 铟镓的液面高度
+        self.inga_opt = 0.003
+        self.l_ingac = 0.55
+        self.kuan_ingac = 0.008
+        self.shen_ingac = 0.01
+        self.xiakuan_ingac = 0.5
+        self.r = 0.03
+        self.height_inga = 0.008
 
-        # 铜管截面相关参数(正常不变)
-        self.cu_kuan_b = 0.003  # 铜底部宽度
-        self.cu_height_long = 0.04  # 铜高度
-        self.cu_kuan_top = 0.012  # 铜顶部宽度
-        self.cu_height_short = 0.012  # 铜短边高度
-        self.cu_kuan_middle = 0.009  # 铜中间宽度
-        self.cu_D = 0.006  # 水管直径
+        self.cu_kuan_b = 0.003
+        self.cu_height_long = 0.04
+        self.cu_kuan_top = 0.012
+        self.cu_height_short = 0.012
+        self.cu_kuan_middle = 0.009
+        self.cu_D = 0.006
 
-        # OFHC铜参数
-        self.OFHC_L_mid = 0.12  # OFHC铜中部长度 (变)
-        self.OFHC_L_side = 0.17  # OFHC铜两侧长度 (变)
-        self.GAP_CU = 0.005  # 铜与铜之间的间隙 (变)
-        self.bottom_inga = 0.002  # 铟镓液底部预留的厚度
-        self.OFHC_L_side_1 = 0.005 #铜中间长度
-        self.OFHC_L_Length = 0.25 #两侧铜中心距离
+        self.OFHC_L_mid = 0.12
+        self.OFHC_L_side = 0.17
+        self.GAP_CU = 0.005
+        self.bottom_inga = 0.002
+        self.OFHC_L_side_1 = 0.005
+        self.OFHC_L_Length = 0.25
 
-        # 铜管开孔相关参数
-        self.dw_height = 0.007  # 定位高度
-        self.dw_length = 0.03  # 定位长度 (变)
-        self.kong_height = 0.013  # 孔的高度 (变)
-        self.kong_length = 0.025  # 孔的长度 (变)
-        
-        self.notch_depth = 0.008 #notch 深度
+        self.dw_height = 0.007
+        self.dw_length = 0.03
+        self.kong_height = 0.013
+        self.kong_length = 0.025
+
+        self.notch_depth = 0.008
+        self.notch_optics = 0.02
+        self.notch_top_shen = 0.008
+        self.notch_side_shen = 0.01
+        self.notch_t = 0.008
+
+        self.cu_pipe_length = 0.1
 
     def as_dict(self):
-        """将类的属性转换为字典"""
         return {
             "l": self.l,
             "b": self.b,
@@ -70,35 +69,43 @@ class GeometryParameters:
             "dw_height": self.dw_height,
             "dw_length": self.dw_length,
             "kong_height": self.kong_height,
-            "kong_length": self.kong_length
+            "kong_length": self.kong_length,
+            "notch_depth": self.notch_depth,
+            "notch_optics": self.notch_optics,
+            "notch_top_shen": self.notch_top_shen,
+            "notch_side_shen": self.notch_side_shen,
+            "notch_t": self.notch_t,
+            "cu_pipe_length": self.cu_pipe_length,
         }
-    
+
     def extract_values(self):
-        # 使用 __dict__ 提取所有实例属性
         return list(self.__dict__.values())
-    
+
 
 class Convention:
     def __init__(self):
-        # 铜管散热参数
         self.conv_value = 5000
         self.temp_value = 22
         self.temp_valuem_start = 22
         self.temp_valuem_end = 22
         self.temp_valuem_step = 0.1
+        self.temp_pipe = 22
+        self.temp_pipe_start = 22
+        self.temp_pipe_end = 22
+        self.temp_pipe_step = 0.1
 
     def as_dict(self):
-        """将类的属性转换为字典"""
         return {
             "conv_value": self.conv_value,
-#             "conv_center": self.conv_center,
-#             "conv_side": self.conv_side,
             "temp_value": self.temp_value,
             "temp_valuem_start": self.temp_valuem_start,
             "temp_valuem_end": self.temp_valuem_end,
             "temp_valuem_step": self.temp_valuem_step,
+            "temp_pipe": self.temp_pipe,
+            "temp_pipe_start": self.temp_pipe_start,
+            "temp_pipe_end": self.temp_pipe_end,
+            "temp_pipe_step": self.temp_pipe_step,
         }
-    
+
     def extract_values(self):
-        # 使用 __dict__ 提取所有实例属性
         return list(self.__dict__.values())

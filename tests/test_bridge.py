@@ -1,0 +1,56 @@
+import shutil
+from pathlib import Path
+
+from studio import solver
+from studio.batch import run_cases
+from studio.journal import Journal
+
+
+def test_mechanical_handoff(tmp_path, monkeypatch):
+    files = tmp_path / "Files"
+    for name in ["Model", "Heatload", "Material"]:
+        (files / name).mkdir(parents=True)
+    for prefix, tail in [
+        ("M1", ["no", 1, 1, 1]),
+        ("M2", [1] * 11 + ["yes"]),
+        ("M3", [1] * 12),
+    ]:
+        filename = (
+            "_".join(map(str, [prefix, 0.65, 0.06, 0.05, 0.2, 0.64, 0.05, *tail]))
+            + ".pmdb"
+        )
+        (files / "Model" / filename).write_text("mock")
+        for i in range(1, 4):
+            f = files / f"Heatload/00{i}_{i * 50}nm_{prefix} SASE_100k.txt"
+            f.write_text(f"0,0,{i}\n0,1,0\n1,0,0\n1,1,0\n")
+    (files / "Material/SYS.engd").write_text("mock")
+    cases = solver.plan(files, dict(group=True, side=2000))
+    assert [c["kind"] for c in cases] == ["IN 1", "INGA 1", "INGA 3"]
+    original = solver.run
+
+    def isolated(args, cwd, env, timeout):
+        # Replace the import in a disposable script before launch. Never load real Ansys.
+        f = Path(args[3])
+        code = f.read_text(encoding="utf8").replace(
+            "from ansys.mechanical.core import App", "from mock_mechanical import App"
+        )
+        assert "ansys.mechanical" not in code
+        f.write_text(code, encoding="utf8")
+        shutil.copyfile(
+            Path(__file__).with_name("mock_mechanical.py"),
+            f.parent / "mock_mechanical.py",
+        )
+        original(args, cwd, env, timeout)
+
+    monkeypatch.setattr(solver, "run", isolated)
+    root = tmp_path / "r"
+    status = run_cases(cases, root, retries=0, min_free_gb=0, limit=101, timeout=30)
+    if status != ["done"] * 3:
+        errors = [r["detail"] for r in Journal(root).rows() if r["state"] == "failed"]
+        logs = [p.read_text(encoding="utf8")[-700:] for p in root.rglob("stage.log")]
+        raise AssertionError((errors, logs))
+    assert len(list(root.rglob("optics.json"))) == 3
+    assert len(list(root.rglob("*_face.txt"))) == 9
+
+    from benchmarks.compare import compare
+    assert len(list(compare(root,root)))==9

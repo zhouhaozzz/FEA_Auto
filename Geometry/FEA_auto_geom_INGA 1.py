@@ -22,15 +22,17 @@ import os
 import read_write as rw #一些辅助函数
 start_time = time.time()
 
-cwd = os.path.dirname(os.getcwd())
+current_file_dir = os.path.dirname(os.path.abspath(__file__))
+cwd = os.path.dirname(current_file_dir)
 
+notch_enabled = "no"
 l_optics = 0.96
 b_optics = 0.012
 inga_opt = 0.005
-l_ingac = 0.76
-kuan_ingac = 0.008
+l_ingac = 0.5
+kuan_ingac = 0.01
 shen_ingac = 0.01
-xiakuan_ingac = 0.716
+xiakuan_ingac = 0.45
 r = 0.03
 height_inga = 0.008
 cu_kuan_b = 0.003
@@ -51,20 +53,30 @@ GAP_CU = 0.05
 dw_length = 0.03
 kong_height = 0.013
 kong_length = 0.025
+notch_optics = 0.02
+notch_top_shen = 0.008
+notch_side_shen = 0.01
+notch_t = 0.008
 
 l = float(sys.argv[1])
 b = float(sys.argv[2])
 t = float(sys.argv[3])
 OFHC_L_mid = float(sys.argv[4])
-OFHC_L_side = float(sys.argv[5])
-GAP_CU = float(sys.argv[6])
-dw_length = float(sys.argv[7])
-kong_height = float(sys.argv[8])
-kong_length = float(sys.argv[9])
-notch_depth = float(sys.argv[10])
-l_optics = float(sys.argv[11])
-b_optics = float(sys.argv[12])
-print(l, b, t, OFHC_L_mid, OFHC_L_side, GAP_CU, dw_length, kong_height, kong_length, notch_depth)
+l_optics = float(sys.argv[5])
+b_optics = float(sys.argv[6])
+inga_opt = float(sys.argv[7])
+l_ingac = float(sys.argv[8])
+kuan_ingac = float(sys.argv[9])
+shen_ingac = float(sys.argv[10])
+xiakuan_ingac = float(sys.argv[11])
+r = float(sys.argv[12])
+height_inga = float(sys.argv[13])
+notch_enabled = sys.argv[14]
+notch_optics = float(sys.argv[15])
+notch_top_shen = float(sys.argv[16])
+notch_side_shen = float(sys.argv[17])
+notch_t = float(sys.argv[18])
+print(l, b, t, OFHC_L_mid, l_optics, b_optics, inga_opt, l_ingac, kuan_ingac, shen_ingac, xiakuan_ingac, r, height_inga, notch_enabled, notch_optics, notch_top_shen, notch_side_shen, notch_t)
 
 ## 默认单位m,Radian
 # Define the origin point of the plane
@@ -85,10 +97,7 @@ sketch_mirror=(
 
 modeler = launch_modeler()
 geometry_name = rw.read_geometry()
-design_name = (geometry_name + "_" + sys.argv[1] + "_" + sys.argv[2] + "_" + sys.argv[3] +
-               "_" + sys.argv[4] + "_" + sys.argv[5] + "_" + sys.argv[6] + "_" +
-               sys.argv[7] + "_" + sys.argv[8] + "_" + sys.argv[9] + "_" +
-               sys.argv[10])
+design_name = geometry_name + "_" + "_".join(sys.argv[1:])
 design = modeler.create_design(design_name)
 
 
@@ -110,31 +119,31 @@ def find_circle_center(x1, y1, x2, y2, r):
         return x2, y2
     # 计算两点之间的距离的平方
     dist_sq = (x2 - x1)**2 + (y2 - y1)**2
-    
+
     # 圆心的坐标 (x_c, y_c) 的计算
     # 计算半径平方和距离的差
     d = r**2 - dist_sq / 4
-    
+
     if d < 0:
         raise ValueError("The radius is too small for the given points.")
-    
+
     # 中点坐标 (xm, ym)
     xm = (x1 + x2) / 2
     ym = (y1 + y2) / 2
-    
+
     # 计算圆心坐标
     dx = (y2 - y1) * math.sqrt(d) / dist_sq**0.5
     dy = (x2 - x1) * math.sqrt(d) / dist_sq**0.5
-    
+
     # 计算圆心1（位于垂直平分线正方向）
     xc, yc = xm + dx, ym - dy
-    
+
     return xc, yc
-### 
+###
 x1, y1, x2, y2, x3, y3, x4, y4 = (
-    l_ingac / 2, b / 2, 
-    xiakuan_ingac / 2, b / 2 - shen_ingac, 
-    -xiakuan_ingac / 2, b / 2 - shen_ingac, 
+    l_ingac / 2, b / 2,
+    xiakuan_ingac / 2, b / 2 - shen_ingac,
+    -xiakuan_ingac / 2, b / 2 - shen_ingac,
     -l_ingac / 2, b / 2
 )
 
@@ -267,10 +276,40 @@ design.create_named_selection("ns_mirror", bodies=[body_mirror])
 design.create_named_selection("ns_inga", bodies=[body_inga])
 design.create_named_selection("ns_cu", bodies=[body_cu_middle])
 
+notch_in_l = l - notch_side_shen * 2
+notch_in_b = b - notch_top_shen * 2
+
+if str(notch_enabled).lower() == "yes":
+    origin3 = Point3D([0, 0, -notch_optics])
+
+    # Create a plane located in previous point with desired fundamental directions
+    plane2 = Plane(
+        origin3, direction_x=[1, 0, 0], direction_y=[0, 1, 0]
+    )
+
+    # 创建草图
+    sketch = Sketch(plane2)
+    sketch_notchout = (
+        sketch.segment(Point2D([l / 2, b / 2]), Point2D([l / 2, -b / 2]))
+        .segment_to_point(Point2D([-l / 2, -b / 2]))
+        .segment_to_point(Point2D([-l / 2, b / 2]))
+        .segment_to_point(Point2D([l / 2, b / 2]))
+        .segment(Point2D([notch_in_l / 2, notch_in_b / 2]), Point2D([notch_in_l / 2, -notch_in_b / 2]))
+        .segment_to_point(Point2D([-notch_in_l / 2, -notch_in_b / 2]))
+        .segment_to_point(Point2D([-notch_in_l / 2, notch_in_b / 2]))
+        .segment_to_point(Point2D([notch_in_l / 2, notch_in_b / 2]))
+    )
+
+    # 执行切割操作
+    body_notch_cut = design.extrude_sketch("notchcut", sketch_notchout, -notch_t * UNITS.m)
+    body_mirror.subtract(body_notch_cut)
+
+
 # 构建目标保存路径
-cwd = os.path.dirname(os.getcwd())
 save_path = os.path.join(cwd, "Files", "Model")
+os.makedirs(save_path, exist_ok=True)
 file_location = design.export_to_pmdb(save_path)
+print(f"模型已导出到: {file_location}")
 
 #time.sleep(1000)
 

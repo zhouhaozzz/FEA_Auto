@@ -1,7 +1,24 @@
+.venv/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
 Files/Heatload/
 Files/HeatFlux collect/
 Files/Model/
 out/
+runtime/
+validation_data/
+legacy_snapshot/
+*.sqlite3*
+*.mlapp*
+*.pmdb
+*.log
+*.dmp
 src/mesh.png
-out/Init HeatFlux List.txt
-
+mesh.png
+.env*
+*.local.json
+dist/
+build/

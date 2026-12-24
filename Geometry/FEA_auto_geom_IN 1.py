@@ -22,7 +22,8 @@ import os
 import read_write as rw #一些辅助函数
 start_time = time.time()
 
-cwd = os.path.dirname(os.getcwd())
+current_file_dir = os.path.dirname(os.path.abspath(__file__))
+cwd = os.path.dirname(current_file_dir)
 
 l = 0.6
 b = 0.05
@@ -33,7 +34,7 @@ cu_kuan = 0.008
 cu_height = 0.008
 cu_optics = 0.002
 cu_D = 0.006
-cao_optics = 0.031 
+cao_optics = 0.031
 cao_kuan = 0.007
 cao_height = 0.007
 OFHC_L_mid = 0.5 #铜管长度
@@ -42,19 +43,13 @@ l = float(sys.argv[1])
 b = float(sys.argv[2])
 t = float(sys.argv[3])
 OFHC_L_mid = float(sys.argv[4])
-OFHC_L_side = float(sys.argv[5])
-GAP_CU = float(sys.argv[6])
-dw_length = float(sys.argv[7])
-kong_height = float(sys.argv[8])
-kong_length = float(sys.argv[9])
-notch_depth = float(sys.argv[10])
-l_optics = float(sys.argv[11])
-b_optics = float(sys.argv[12])
-kaicao = sys.argv[13]
-cao_optics = float(sys.argv[14])
-cao_kuan = float(sys.argv[15])
-cao_height = float(sys.argv[16])
-print(l, b, t, OFHC_L_mid, OFHC_L_side, GAP_CU, dw_length, kong_height, kong_length, notch_depth, kaicao, cao_optics, cao_kuan, cao_height)
+l_optics = float(sys.argv[5])
+b_optics = float(sys.argv[6])
+kaicao = sys.argv[7]
+cao_optics = float(sys.argv[8])
+cao_kuan = float(sys.argv[9])
+cao_height = float(sys.argv[10])
+print(l, b, t, OFHC_L_mid, l_optics, b_optics, kaicao, cao_optics, cao_kuan, cao_height)
 
 origin = Point3D([0, 0, 0])
 
@@ -72,9 +67,7 @@ modeler = launch_modeler()
 geometry_name = rw.read_geometry()
 design_name = (geometry_name + "_" + sys.argv[1] + "_" + sys.argv[2] + "_" + sys.argv[3] +
                "_" + sys.argv[4] + "_" + sys.argv[5] + "_" + sys.argv[6] + "_" +
-               sys.argv[7] + "_" + sys.argv[8] + "_" + sys.argv[9] + "_" +
-               sys.argv[10] + "_" +
-               sys.argv[13] + "_" + sys.argv[14] + "_" + sys.argv[15] + "_" + sys.argv[16])
+               sys.argv[7] + "_" + sys.argv[8] + "_" + sys.argv[9] + "_" + sys.argv[10])
 design = modeler.create_design(design_name)
 
 mirror_part = design.add_component("Mirror")
@@ -149,7 +142,11 @@ def create_conn_named_selection(faces_mine, indices, selection_name):
 
 
 ##不开夹持槽的时候命名如下！！！
-create_conn_named_selection(faces_mirror,6, "optics_face")
+if l==l_optics:
+    create_conn_named_selection(faces_mirror,6, "optics_face")
+else:
+    create_conn_named_selection(faces_mirror,5, "optics_face")
+
 create_conn_named_selection(faces_cu_neg, 6, "sanre_mid")
 create_conn_named_selection(faces_cu_mid, 6, "sanre_mid")
 create_conn_named_selection(faces_cu_neg, 0, "cu_conn_mirror_neg")
@@ -178,9 +175,10 @@ if (kaicao == "yes"):
     body_mirror.subtract(mirrored_body_cao)
 
 # 构建目标保存路径
-cwd = os.path.dirname(os.getcwd())
 save_path = os.path.join(cwd, "Files", "Model")
+os.makedirs(save_path, exist_ok=True)
 file_location = design.export_to_pmdb(save_path)
+print(f"模型已导出到: {file_location}")
 
 #time.sleep(1000)
 
