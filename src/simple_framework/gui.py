@@ -220,7 +220,6 @@ class FEAApp:
         self.post_thermal_param_var = tk.StringVar(
             value=str(self.config.get("post_thermal_param_file", "") or "")
         )
-        self.post_mirror_length_var = tk.StringVar(value="650")
         self.post_footprint_scale_var = tk.StringVar(value="6")
         self.post_dpi_var = tk.StringVar(value="300")
         self.post_collect_var = tk.BooleanVar(value=True)
@@ -985,16 +984,14 @@ class FEAApp:
         for col in range(6):
             numeric_row.columnconfigure(col, weight=1)
 
-        ttk.Label(numeric_row, text="镜长 mm").grid(row=0, column=0, sticky="w")
-        mirror_entry = ttk.Entry(numeric_row, textvariable=self.post_mirror_length_var, width=10)
-        mirror_entry.grid(row=0, column=1, sticky="ew", padx=(6, 18))
+        ttk.Label(numeric_row, text="镜长与中心 · 按路径自动识别").grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(numeric_row, text="Footprint scale").grid(row=0, column=2, sticky="w")
         scale_entry = ttk.Entry(numeric_row, textvariable=self.post_footprint_scale_var, width=10)
         scale_entry.grid(row=0, column=3, sticky="ew", padx=(6, 18))
         ttk.Label(numeric_row, text="DPI").grid(row=0, column=4, sticky="w")
         dpi_entry = ttk.Entry(numeric_row, textvariable=self.post_dpi_var, width=10)
         dpi_entry.grid(row=0, column=5, sticky="ew", padx=(6, 0))
-        controls.extend([mirror_entry, scale_entry, dpi_entry])
+        controls.extend([scale_entry, dpi_entry])
 
         option_row = ttk.Frame(settings)
         option_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 2))
@@ -1441,11 +1438,11 @@ class FEAApp:
 
     def run_postprocess(self):
         try:
-            mirror_length = float(self.post_mirror_length_var.get())
+            mirror_length = None
             footprint_scale = float(self.post_footprint_scale_var.get())
             dpi = int(float(self.post_dpi_var.get()))
         except ValueError:
-            messagebox.showerror("Error", "镜长、Footprint scale 和 DPI 必须是数字。")
+            messagebox.showerror("Error", "Footprint scale 和 DPI 必须是数字。")
             return
 
         if not any([self.post_collect_var.get(), self.post_process_var.get(), self.post_plot_var.get()]):
@@ -2177,8 +2174,6 @@ class FEAApp:
         canvas.update_idletasks()
         width = max(int(canvas.winfo_width()), int(canvas.cget("width")))
         height = max(int(canvas.winfo_height()), int(canvas.cget("height")))
-        model_def = self.current_model_definition()
-        preview = model_def.get("preview", {})
         model_name = self.model_var.get() or "-"
 
         mirror_length = max(float(self.get_model_param_value("l", 1.0)), 0.001)
@@ -2280,10 +2275,6 @@ class FEAApp:
 
             with_mouths = has_inga_slot or notch_enabled or side_slot_enabled
             draw_section_shape(shape_x0, shape_y0, shape_x1, shape_y1, with_mouths=with_mouths)
-
-            if with_mouths:
-                top_cut_y0 = shape_y0 + 16
-                top_cut_y1 = top_cut_y0 + 12
 
         draw_plan_view()
         draw_section_view()

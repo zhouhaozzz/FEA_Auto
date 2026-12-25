@@ -1,5 +1,6 @@
 """Publish standalone figures from the same filtered records used in the table."""
 
+import json
 import os
 import re
 from collections import Counter, defaultdict
@@ -12,7 +13,8 @@ import numpy as np
 
 from src.summary_plot import METRIC_DEFS, figure
 
-from .journal import sha
+from .journal import fingerprint
+from .results import check_sources
 
 ORIGINAL = ("height_nm", "slope_nrad", "detrended_nm", "detrended_nrad")
 TRENDS = {k: (label, tag) for k, (_, label, tag) in zip(ORIGINAL, METRIC_DEFS)}
@@ -94,10 +96,35 @@ def trend_chart(records, key, intersections=True):
     )
 
 
-def check_sources(records):
-    for record in records:
-        if record.digest and sha(record.file) != record.digest:
-            raise ValueError(f"{record.file.name} 已改变，请刷新数据后再存图")
+def chart_description(records):
+    """Keep image provenance compact, without local directory names or sidecars."""
+    windows = {}
+    inputs = []
+    for r in records:
+        detail = dict(
+            mirror=r.mirror,
+            wavelength_nm=r.wave,
+            temperature_c=r.temp,
+            **r.bounds,
+            span=r.span,
+            sigma_mm=r.sigma_mm,
+            group=r.beam_group,
+            beam_sha256=r.beam_digest,
+            heat_sha256=r.heat_digest,
+            skip_first=r.skip_first,
+        )
+        windows[fingerprint(detail)] = detail
+        inputs.append((r.file.name, r.digest))
+    return json.dumps(
+        dict(
+            schema="studio-optics-1",
+            records=len(inputs),
+            inputs_sha256=fingerprint(sorted(inputs)),
+            windows=list(windows.values()),
+        ),
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
 
 
 def render(chart, dpi, fmt="png", limits=None):
@@ -112,7 +139,14 @@ def render(chart, dpi, fmt="png", limits=None):
     )
     try:
         buf = BytesIO()
-        fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight")
+        description = chart_description(chart.records)
+        if fmt in ("tiff", "tif"):
+            options = {"pil_kwargs": {"tiffinfo": {270: description}}}
+        else:
+            options = {
+                "metadata": {"Subject" if fmt == "pdf" else "Description": description}
+            }
+        fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight", **options)
         return buf.getvalue()
     finally:
         fig.clear()

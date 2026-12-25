@@ -26,7 +26,6 @@ from .figures import (
     TRENDS,
     Chart,
     batches,
-    check_sources,
     condition,
     four_plan,
     render,
@@ -38,7 +37,7 @@ from .figures import (
 from .flux import workbook
 from .outputs import remember, remember_paths
 from .plots import Plot
-from .results import METRICS, export_report, scan
+from .results import AUTO_GROUP, METRICS, check_sources, export_report, scan
 from .widgets import (
     button,
     combo,
@@ -93,8 +92,11 @@ class ResultsPage(QWidget):
         self.current_chart = None
         self.beams = host.beams
         self.excel = host.converter.source
-        last = host.prefs.path("optical_excel", self.excel or host.converter.template)
-        if last.is_file() and last != self.excel:
+        last = host.prefs.path(
+            "optical_excel",
+            host.prefs.path("workbook", self.excel or host.converter.template),
+        )
+        if last != self.excel:
             try:
                 self.beams = workbook(last)
                 self.excel = last
@@ -113,6 +115,7 @@ class ResultsPage(QWidget):
         self.pick = button("光斑 Excel", self.pick_excel)
         self.pick.setToolTip(str(self.excel))
         self.reset_groups()
+        self.restore_scope()
         self.history_btn = button("原版历史", lambda: self.set_source(self.history))
         self.history_btn.setVisible(history.is_dir())
         row(
@@ -129,8 +132,6 @@ class ResultsPage(QWidget):
         )
         self.scope.currentIndexChanged.connect(self.change_scope)
         self.group.currentIndexChanged.connect(self.reload)
-        self.group.hide()
-        self.pick.hide()
         self.filters = [combo([]) for _ in range(4)]
         self.problem = QCheckBox("仅待复核")
         self.problem.toggled.connect(self.filter)
@@ -258,10 +259,23 @@ class ResultsPage(QWidget):
         if f.is_dir():
             self.set_source(f)
 
+    @property
+    def real_excel(self):
+        return bool(self.excel and self.excel != self.host.converter.template)
+
+    def restore_scope(self):
+        # An example sheet is never an implicit source of physical parameters.
+        span = self.host.prefs.get("optical_span", 6) if self.real_excel else 0
+        self.scope.blockSignals(True)
+        self.scope.setCurrentIndex(span // 2 if span in (0, 2, 4, 6) else 0)
+        self.scope.blockSignals(False)
+        self.group.setVisible(bool(self.scope.currentIndex()))
+
     def reset_groups(self):
         self.group.blockSignals(True)
         self.group.clear()
-        self.group.addItems(["指定参数组"] + sorted(set(b.label for b in self.beams)))
+        first = AUTO_GROUP if self.real_excel else "指定参数组"
+        self.group.addItems([first] + sorted(set(b.label for b in self.beams)))
         self.group.blockSignals(False)
 
     def link_excel(self, beams, path):
@@ -269,6 +283,7 @@ class ResultsPage(QWidget):
         self.excel = path
         self.pick.setToolTip(str(path))
         self.reset_groups()
+        self.restore_scope()
         if self.scope.currentIndex():
             self.loaded = False
             self.records = []
@@ -292,18 +307,18 @@ class ResultsPage(QWidget):
     def queue(self):
         self.set_source(self.host.queue)
 
-    def set_source(self, d):
-        self.source = d
-        self.host.prefs.save(result_source=d)
-        self.scope.blockSignals(True)
-        self.scope.setCurrentIndex(0)
-        self.scope.blockSignals(False)
-        self.change_scope()
+    def set_source(self, d, *, refresh=True):
+        self.source = Path(d)
+        self.host.prefs.save(result_source=self.source)
+        self.loaded = False
+        self.reset_groups()
+        if refresh:
+            self.reload()
 
     def change_scope(self, *_):
-        use = bool(self.scope.currentIndex())
-        self.group.setVisible(use)
-        self.pick.setVisible(use)
+        self.group.setVisible(bool(self.scope.currentIndex()))
+        if self.real_excel:
+            self.host.prefs.save(optical_span=2 * self.scope.currentIndex())
         self.reload()
 
     def reload(self, *_):
@@ -335,16 +350,27 @@ class ResultsPage(QWidget):
         show_path(self.where, desc)
         self.where.setToolTip(str(self.source))
         span = 2 * self.scope.currentIndex()
-        if span and self.group.currentIndex() <= 0:
+        if span and not self.real_excel and self.group.currentIndex() <= 0:
             self.chart.empty("请选择光斑参数组。将按镜号筛选，并按波长截取。")
-            self.host.msg.setText("请确认频率和镜号，光斑取自所选参数组。")
+            self.host.msg.setText(
+                "当前仅有示例模板。请打开实际光斑 Excel，或明确选择示例参数组。"
+            )
             return
         group = self.group.currentText() if span else ""
         self.scope_text += "   " + group if span else ""
+        if span and not self.real_excel:
+            self.scope_text += "（示例）"
         self.setEnabled(False)
         self.chart.empty("正在读取并校验结果…")
         self.host.async_job(
-            partial(scan, self.source, span, self.beams, group),
+            partial(
+                scan,
+                self.source,
+                span,
+                self.beams,
+                group,
+                beam_file=self.excel if span else None,
+            ),
             self.finish,
             lambda: self.setEnabled(True),
         )
@@ -358,6 +384,11 @@ class ResultsPage(QWidget):
                 "这里还没有可读结果。打开包含 *_path.txt 的文件夹，支持多层子目录。"
             )
         count = sum(bool(r.issue) for r in records)
+        if not self.real_excel and not self.scope.currentIndex():
+            self.host.msg.setText(
+                f"全长 · 共 {len(records)} 条，{count} 条待复核。选择实际光斑 Excel 即可按镜号和波长截取。"
+            )
+            return
         self.host.msg.setText(
             f"{self.scope_text}    {len(records)} 条记录，{count} 条待复核。滚轮缩放，双击图复位。保存当前图会保留缩放。"
         )
@@ -452,11 +483,7 @@ class ResultsPage(QWidget):
                         )
                     )
                 item.setToolTip(
-                    (
-                        f"镜长 {r.mirror_mm:g} mm    实际范围 {r.metrics['footprint_mm']:.5g} mm\n"
-                        if r.mirror_mm and r.metrics
-                        else ""
-                    )
+                    (r.summary + "\n" if r.metrics else "")
                     + (
                         r.issue
                         or (
@@ -548,6 +575,10 @@ class ResultsPage(QWidget):
             self.chart.empty("没有选中的结果")
             return
         ref = selected[0]
+        if not ref.metrics:
+            show_path(self.detail, ref.issue)
+            self.chart.empty(ref.issue)
+            return
         lines = []
         notes = []
         if mode == 3:
@@ -561,9 +592,8 @@ class ResultsPage(QWidget):
                 self.chart.empty(str(exc))
                 show_path(self.detail, str(exc))
                 return
-            lengths = len({r.length for r in rows})
             notes.append(
-                f"{ref.mirror}  {ref.temp:g} °C  ·  {lengths} 个长度  ·  {self.scope_text}"
+                f"{ref.mirror}  镜长 {ref.mirror_mm:g} mm  ·  中心 S {ref.bounds['center_s_mm']:g} mm"
             )
         else:
             plotted = []
@@ -588,7 +618,7 @@ class ResultsPage(QWidget):
                 notes.insert(0, "光斑超出镜长，已取全长")
             if len(selected) == 1 and ref.metrics:
                 notes.append(
-                    f"范围 {ref.metrics['footprint_mm']:.3g} mm   ·   去二次斜率 {ref.metrics['detrended_nrad']:.4g} nrad"
+                    f"镜长 {ref.mirror_mm:g} mm   ·   范围 {ref.metrics['footprint_mm']:.3g} mm   ·   去二次斜率 {ref.metrics['detrended_nrad']:.4g} nrad"
                 )
             else:
                 lengths = {r.mirror_mm for r in selected if r.mirror_mm}
@@ -619,6 +649,7 @@ class ResultsPage(QWidget):
         else:
             self.chart.empty("无法绘制，请查看复核说明")
         show_path(self.detail, "    ".join(notes))
+        self.detail.setToolTip(ref.title + "\n" + ref.summary)
 
     def update_dest(self):
         mirrors = {r.mirror for r in self.visible if r.mirror}

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -9,9 +8,11 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from .summary_plot import METRIC_DEFS, figure, find_curve_intersections, annotate_curve_intersections
+    from .path_window import path_bounds, validate_header, window
+    from .summary_plot import METRIC_DEFS, figure
 else:
-    from summary_plot import METRIC_DEFS, figure, find_curve_intersections, annotate_curve_intersections
+    from path_window import path_bounds, validate_header, window
+    from summary_plot import METRIC_DEFS, figure
 
 import numpy as np
 import pandas as pd
@@ -29,14 +30,18 @@ SUMMARY_COLUMNS = [
     "Slope RMS full length (nrad)",
     "Rotation (urad)",
     "Footprint (mm)",
+    "Mirror length (mm)", "Center S (mm)", "Center X (mm)",
+    "Start S (mm)", "End S (mm)", "Sample count", "Sigma multiplier",
+    "Requested width (mm)", "Source path", "Beam file",
+    "Start X (mm)", "End X (mm)", "Full sample count", "Sigma (mm)",
 ]
 
 PATH_FILE_RE = re.compile(
-    r"^\d+_M\d+_(?P<wave>\d+(?:\.\d+)?)nm_\d+(?:\.\d+)?_(?P<scan>\d+(?:\.\d+)?)_path\.txt$",
+    r"^\d+_M\d+_(?P<wave>\d+(?:\.\d+)?)nm_-?\d+(?:\.\d+)?_(?P<scan>\d+(?:\.\d+)?)_path\.txt$",
     re.IGNORECASE,
 )
 SUMMARY_NAME_RE = re.compile(
-    r"^\d+_M\d+_(?P<wave>\d+(?:\.\d+)?)nm_\d+(?:\.\d+)?_(?P<scan>\d+(?:\.\d+)?)_path$",
+    r"^\d+_M\d+_(?P<wave>\d+(?:\.\d+)?)nm_-?\d+(?:\.\d+)?_(?P<scan>\d+(?:\.\d+)?)_path$",
     re.IGNORECASE,
 )
 EXPORT_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
@@ -60,7 +65,7 @@ def _log(log_callback, message):
 
 
 def _format_wave_key(value):
-    return f"{float(value):g}nm"
+    return f"{float(value):.12g}nm"
 
 
 def _to_float(value):
@@ -287,14 +292,11 @@ def bundle_postprocess_artifacts(source_root, export_root, log_callback=None):
 
 def build_footprint_map(thermal_param_file, mirror_name, footprint_scale):
     table = pd.read_excel(thermal_param_file, header=None, engine="openpyxl")
-    block_row = None
-    for row_idx, value in enumerate(table.iloc[:, 0].tolist()):
-        if isinstance(value, str) and value.strip().startswith(mirror_name):
-            block_row = row_idx
-            break
-
-    if block_row is None:
-        raise ValueError(f"Mirror {mirror_name} not found in thermal parameter file.")
+    blocks = [idx for idx, value in enumerate(table.iloc[:, 0].tolist())
+              if isinstance(value, str) and re.split(r"[ _]", value.strip())[0] == mirror_name]
+    if len(blocks) != 1:
+        raise ValueError(f"{mirror_name} 匹配到 {len(blocks)} 组，需按镜号和频率唯一匹配，请使用工作台选择参数组")
+    block_row = blocks[0]
     if block_row + 1 >= len(table.index):
         raise ValueError(f"Mirror {mirror_name} footprint row is incomplete.")
 
@@ -304,9 +306,14 @@ def build_footprint_map(thermal_param_file, mirror_name, footprint_scale):
     for wave_raw, sigma_raw in zip(wave_row, sigma_row):
         wave = _to_float(wave_raw)
         sigma = _to_float(sigma_raw)
-        if math.isnan(wave) or math.isnan(sigma):
+        if math.isnan(wave) and math.isnan(sigma):
             continue
-        footprint_map[_format_wave_key(wave)] = sigma * float(footprint_scale)
+        if not math.isfinite(wave) or wave <= 0:
+            raise ValueError(f"{mirror_name} 波长无效")
+        key = _format_wave_key(wave)
+        if key in footprint_map or not math.isfinite(sigma) or sigma <= 0:
+            raise ValueError(f"{mirror_name} 波长 {key} 重复或光斑无效")
+        footprint_map[key] = sigma * float(footprint_scale)
     return footprint_map
 
 
@@ -323,25 +330,23 @@ def parse_path_file_name(file_name):
 
 def read_numeric_matrix(file_path):
     rows = []
-    with open(file_path, "r", encoding="utf-8", errors="ignore") as file:
-        for line in file:
-            tokens = re.split(r"[\s,\t]+", line.strip())
-            values = []
-            for token in tokens:
-                if not token:
+    with open(file_path, "rb") as file:
+        for number, line in enumerate(file, 1):
+            if not line.strip():
+                continue
+            tokens = re.split(rb"[\s,]+", line.strip())
+            try:
+                values = [float(token) for token in tokens]
+            except ValueError as exc:
+                if number == 1 and b"\t" in line and not re.match(rb"^\s*[-+.\d]",line):
+                    validate_header(line, allow_pair=True)
                     continue
-                try:
-                    values.append(float(token))
-                except ValueError:
-                    continue
-            if len(values) >= 2:
-                rows.append(values)
-
+                raise ValueError(f"{file_path.name} 第 {number} 行含无效值") from exc
+            if len(values) not in (2, 5) or (rows and len(rows[0]) != len(values)):
+                raise ValueError(f"{file_path.name} 第 {number} 行列数异常")
+            rows.append(values)
     if not rows:
         raise ValueError(f"No numeric data found: {file_path}")
-
-    width = max(len(row) for row in rows)
-    rows = [row for row in rows if len(row) == width]
     return np.asarray(rows, dtype=float)
 
 
@@ -352,22 +357,10 @@ def remove_linear_trend(x_data, y_data):
     return y_detrended, slope
 
 
-def cut_footprint(x_data, y_data, footprint_mm, mirror_length_mm):
-    footprint_m = footprint_mm / 1000.0
-    mirror_length_m = mirror_length_mm / 1000.0
-    if footprint_m >= mirror_length_m:
-        return x_data, y_data
-
-    center_x = mirror_length_m / 2.0
-    start_x = center_x - footprint_m / 2.0
-    end_x = center_x + footprint_m / 2.0
-    valid_indices = np.where((x_data >= start_x) & (x_data <= end_x))[0]
-    if valid_indices.size == 0:
-        return x_data, y_data
-
-    start_idx = max(int(valid_indices[0]) - 1, 0)
-    end_idx = min(int(valid_indices[-1]) + 1, len(x_data) - 1)
-    return x_data[start_idx : end_idx + 1], y_data[start_idx : end_idx + 1]
+def cut_footprint(x_data, y_data, footprint_mm, mirror_length_mm=None):
+    # Historical callers may pass a common length. Always centre on this path.
+    region = window(x_data, footprint_mm)
+    return x_data[region], y_data[region]
 
 
 def _rms(values):
@@ -399,7 +392,7 @@ def remove_quadratic_trend(x_data, y_data):
     return y_detrended, float(radius)
 
 
-def process_path_directory(path_dir, thermal_param_file, mirror_length_mm=650.0, footprint_scale=6.0, log_callback=None):
+def process_path_directory(path_dir, thermal_param_file, mirror_length_mm=None, footprint_scale=6.0, log_callback=None):
     path_dir = Path(path_dir)
     if not path_dir.is_dir():
         raise FileNotFoundError(f"Path directory not found: {path_dir}")
@@ -412,13 +405,13 @@ def process_path_directory(path_dir, thermal_param_file, mirror_length_mm=650.0,
     for file_path in sorted(path_dir.glob("*_path.txt")):
         metadata = parse_path_file_name(file_path.name)
         if metadata is None:
-            _log(log_callback, f"Skip unrecognized path file name: {file_path.name}")
-            continue
+            raise ValueError(f"无法从文件名识别工况 {file_path.name}")
+        if file_path.name.split("_")[1].upper() != mirror_name:
+            raise ValueError(f"{file_path.name} 与镜号目录 {mirror_name} 不符")
 
         footprint = footprint_map.get(_format_wave_key(metadata["wavelength_nm"]))
         if footprint is None:
-            _log(log_callback, f"Skip {file_path.name}: no footprint for {_format_wave_key(metadata['wavelength_nm'])}.")
-            continue
+            raise ValueError(f"{file_path.name} 没有匹配的光斑参数")
 
         raw_data = read_numeric_matrix(file_path)
         if raw_data.shape[1] >= 5:
@@ -428,19 +421,14 @@ def process_path_directory(path_dir, thermal_param_file, mirror_length_mm=650.0,
             x_full = raw_data[:, 0]
             y_full = raw_data[:, -1]
 
-        valid_mask = np.isfinite(x_full) & np.isfinite(y_full)
-        x_full = x_full[valid_mask]
-        y_full = y_full[valid_mask]
-        if x_full.size < 3:
-            _log(log_callback, f"Skip {file_path.name}: too few valid data points.")
-            continue
+        if not np.isfinite(y_full).all():
+            raise ValueError(f"{file_path.name} 含有无效位移")
+        info = path_bounds(x_full, raw_data[:, 1] if raw_data.shape[1] >= 5 else None, footprint)
+        if mirror_length_mm is not None and not math.isclose(info["mirror_mm"], mirror_length_mm, rel_tol=1e-4):
+            _log(log_callback, f"{file_path.name} 忽略指定镜长 {mirror_length_mm}，采用实测 {info['mirror_mm']:g} mm")
 
         y_full_detrended, _full_slope = remove_linear_trend(x_full, y_full)
         x_cut, y_cut0 = cut_footprint(x_full, y_full_detrended, footprint, mirror_length_mm)
-        if x_cut.size < 3:
-            _log(log_callback, f"Skip {file_path.name}: footprint cut has too few data points.")
-            continue
-
         y_cut, cut_slope = remove_linear_trend(x_cut, y_cut0)
         dx_full = np.diff(x_full)
         dx_cut = np.diff(x_cut)
@@ -467,6 +455,13 @@ def process_path_directory(path_dir, thermal_param_file, mirror_length_mm=650.0,
                 "Slope RMS full length (nrad)": _rms(slope_full) * 1e9,
                 "Rotation (urad)": math.atan(cut_slope) * 1e6,
                 "Footprint (mm)": (x_cut[-1] - x_cut[0]) * 1000.0,
+                "Mirror length (mm)": info["mirror_mm"], "Center S (mm)": info["center_s_mm"],
+                "Center X (mm)": info["center_x_mm"], "Start S (mm)": info["start_s_mm"],
+                "End S (mm)": info["end_s_mm"], "Sample count": info["points"],
+                "Sigma multiplier": footprint_scale, "Requested width (mm)": footprint,
+                "Source path": str(file_path.resolve()), "Beam file": str(Path(thermal_param_file).resolve()),
+                "Start X (mm)": info["start_x_mm"], "End X (mm)": info["end_x_mm"],
+                "Full sample count": info["samples"], "Sigma (mm)": footprint / float(footprint_scale),
                 "_wave": metadata["wavelength_nm"],
                 "_scan": metadata["scan_mm"],
             }
@@ -763,7 +758,7 @@ def run_postprocess_pipeline(
     source_root,
     output_root,
     thermal_param_file,
-    mirror_length_mm=650.0,
+    mirror_length_mm=None,
     footprint_scale=6.0,
     run_collect=True,
     run_process=True,

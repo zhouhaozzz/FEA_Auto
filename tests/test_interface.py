@@ -376,3 +376,46 @@ def test_busy_guard(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="已有求解器"):
         dispatch(dict(files=str(tmp_path)), tmp_path / "run", True)
     assert not (tmp_path / "run").exists()
+
+
+def test_real_excel_scope_survives_navigation_and_restart(tmp_path, monkeypatch):
+    from shutil import copyfile
+
+    from examples.create_results import generate
+
+    monkeypatch.setattr(ui, "LOCAL", tmp_path)
+    monkeypatch.setattr(ui, "RUNTIME", tmp_path / "runtime")
+    monkeypatch.setattr(ui, "DATA", tmp_path / "project")
+    source = tmp_path / "paths"
+    generate(source)
+    excel = tmp_path / "chosen.xlsx"
+    copyfile(ROOT / "examples/beams.xlsx", excel)
+    app = ui.QApplication.instance() or ui.QApplication([])
+    w = ui.Window()
+    w.show()
+    w.converter.set_excel(excel)
+    w.analyze(source)
+    wait(app, w)
+    r = w.results
+    assert r.scope.currentIndex() == 3 and r.group.currentText() == "自动匹配"
+    assert r.records[0].foot == 168 and "中心 S 325" in r.table.item(0, 0).toolTip()
+    r.scope.setCurrentIndex(2)
+    wait(app, w)
+    w.analyze(source)
+    wait(app, w)
+    assert r.scope.currentIndex() == 2 and r.records[0].foot == 112
+    w.close()
+    w = ui.Window()
+    w.show()
+    w.nav.setCurrentRow(4)
+    wait(app, w)
+    assert w.results.scope.currentIndex() == 2 and w.results.records[0].foot == 112
+    w.close()
+    excel.unlink()
+    w = ui.Window()
+    w.show()
+    w.nav.setCurrentRow(4)
+    wait(app, w)
+    assert not w.results.records and not w.results.quick.isEnabled()
+    assert w.results.excel == excel and "chosen.xlsx" in w.msg.text()
+    w.close()

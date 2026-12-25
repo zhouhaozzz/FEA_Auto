@@ -45,7 +45,7 @@ def simulated(case, stage, attempt, previous, timeout):
             for kind in ("path", "face"):
                 p = attempt / f"{i}_M1_{h['wave']}_30.0_{geo[4]}_{kind}.txt"
                 p.write_text(
-                    "s\tx\ty\tz\tu\n0 0 0 0 0\n0.1 0 0 0 0.00001\n0.65 0 0 0 0\n"
+                    "s\tx\ty\tz\tu\n0 0 0 0 0\n0.1 0.1 0 0 0.00001\n0.65 0.65 0 0 0\n"
                 )
                 paths.append(p)
     return paths

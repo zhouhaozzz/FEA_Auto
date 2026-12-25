@@ -147,20 +147,16 @@ def main():
         return gui(args.mode == "convert")
     if args.mode in ("flux", "optics", "audit"):
         from .flux import audit, export, workbook
-        from .optics import report
+        from .results import optics_report
 
-        beams = workbook(args.excel) if args.excel else None
+        beams = workbook(args.excel) if args.mode != "optics" else None
         if args.mode == "flux":
             result = export(beams, args.output, args.span)
         elif args.mode == "audit":
             result = audit(beams, args.folder, args.output, args.span)
         else:
-            result = report(
-                args.folder.rglob("*_path.txt"),
-                args.output,
-                beams,
-                args.span,
-                args.label,
+            result = optics_report(
+                args.folder, args.output, args.excel, args.span, args.label
             )
         print(len(result), args.output)
         return 0

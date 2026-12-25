@@ -133,7 +133,20 @@ def _summary(folder, data):
     text = io.StringIO(newline="")
     writer = csv.writer(text)
     writer.writerow(
-        ["镜号", "波长 / nm", "水温 / °C", "铜管 / mm", *METRICS.values(), "路径文件"]
+        [
+            "镜号",
+            "波长 / nm",
+            "水温 / °C",
+            "铜管 / mm",
+            *METRICS.values(),
+            "路径文件",
+            "分析范围",
+            "实测镜长 / mm",
+            "模型标称长度 / mm",
+            "路径 SHA-256",
+            "热载 SHA-256",
+            "求解跳过首行",
+        ]
     )
     for name, entry in sorted(data["records"].items()):
         m = NAME.fullmatch(name)
@@ -147,6 +160,12 @@ def _summary(folder, data):
                 round(1000 * float(m[4]), 9),
                 *(entry["metrics"].get(k) for k in METRICS),
                 name,
+                "全长",
+                entry["metrics"].get("mirror_mm"),
+                float(data["series"]["geometry"][1]) * 1000,
+                entry["hash"],
+                data["waves"][m[2] + "nm"],
+                data["series"]["settings"].get("skip_first"),
             ]
         )
     csv_path = folder / "面形汇总.csv"

@@ -308,7 +308,6 @@ class Window(QMainWindow):
             not self.standalone
             and self.nav.currentRow() == 4
             and not self.results.loaded
-            and self.results.scope.currentIndex() == 0
             and not self.job
         ):
             self.results.reload()
@@ -763,14 +762,7 @@ class Window(QMainWindow):
         if self.job:
             self.msg.setText("请等当前操作完成后再切换结果。")
             return
-        self.results.source = source
-        self.prefs.save(result_source=source)
-        self.results.scope.blockSignals(True)
-        self.results.scope.setCurrentIndex(0)
-        self.results.scope.blockSignals(False)
-        self.results.pick.hide()
-        self.results.group.hide()
-        self.results.loaded = False
+        self.results.set_source(source, refresh=False)
         if self.nav.currentRow() == 4:
             self.results.reload()
         else:
